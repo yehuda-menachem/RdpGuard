@@ -7,6 +7,7 @@
 //!   (`t`), because GPUI lays text out with a left-to-right base direction.
 
 mod demo;
+mod errlog;
 pub mod kit;
 pub mod text_input;
 pub mod theme;
@@ -133,13 +134,19 @@ pub fn confirm(
 /// `Response::Error` arrives as `Err`.
 pub fn call(cx: &mut App, req: Request, done: impl FnOnce(Result<Response, String>, &mut App) + 'static) {
     let bg = cx.background_executor().clone();
+    let cmd = errlog::cmd_name(&req);
     cx.spawn(async move |cx| {
         let r = bg
             .spawn(async move {
-                if demo::enabled() {
-                    return demo::handle(req);
+                let r = if demo::enabled() {
+                    demo::handle(req)
+                } else {
+                    rdpguard_core::ipc::call_ok(&req).map_err(|e| format!("{e:#}"))
+                };
+                if let Err(e) = &r {
+                    errlog::record(&cmd, e); // file append stays off the UI thread
                 }
-                rdpguard_core::ipc::call_ok(&req).map_err(|e| format!("{e:#}"))
+                r
             })
             .await;
         cx.update(|cx| done(r, cx));

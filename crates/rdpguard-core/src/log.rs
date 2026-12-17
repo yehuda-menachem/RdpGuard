@@ -56,7 +56,12 @@ pub fn write(level: &str, msg: &str) {
 /// Last `n` lines across the newest log files.
 pub fn tail(n: usize) -> Vec<String> {
     let Ok(rd) = fs::read_dir(crate::paths::logs()) else { return vec![] };
-    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    // Only our rolling files: the UI keeps its own `ui-errors.log` in the same folder.
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("log_"))
+        .map(|e| e.path())
+        .collect();
     files.sort();
     let mut out: Vec<String> = Vec::new();
     for f in files.iter().rev() {

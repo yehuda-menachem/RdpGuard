@@ -57,6 +57,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **Logs** (2026-12-17): the Logs screen has a Service / App errors switch and a Copy button (copies the filtered lines). Every failed service call from the UI is recorded (request name only, never its arguments) in memory and in `Logs\ui-errors.log` (last 300 lines, trimmed past 1 MB at startup). The service log reader now reads only `log_*` files.
 - **1.1.0 fix** (2026-12-17): the service crashed at startup (access violation): COM was closed before the firewall rule objects were released. COM is now not closed per call.
 - **1.1.0** (2026-12-17): the UI rewritten from Tauri/HTML to native GPUI, 100% Rust, with Arke's design.
 - **1.0.0** (2026-12-17): initial port. Parity with RdpWatcher v4 plus brute-force protection, a session monitor, a CLI and a Telegram bot. Intentional differences are listed in [PORTING.md](PORTING.md).
