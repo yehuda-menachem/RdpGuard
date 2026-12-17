@@ -2,7 +2,7 @@
 name = "rdpguard"
 description = "RdpGuard - time-based RDP access control for Windows"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
 license.workspace = true
 
 [[bin]]
@@ -12,12 +12,14 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", features = ["serde"] }
+gpui = { version = "=0.3.14", package = "gpui-pre" }
+gpui_platform = { version = "=0.3.14", package = "gpui-pre-platform" }
+raw-window-handle = "0.6"
 rdpguard-core = { path = "../rdpguard-core" }
-serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-# `custom-protocol` is always on: we build with plain `cargo build` (no tauri CLI, no dev server),
-# so the frontend in ui/ is embedded into the binary and served over the tauri:// protocol.
-tauri = { version = "2.13.1", features = ["tray-icon", "custom-protocol"] }
+tray-icon = "0.28.0"
+unicode-segmentation = "1.14.0"
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
 
 [build-dependencies]
-tauri-build = "2.8.1"
+winresource = "0.1.34"

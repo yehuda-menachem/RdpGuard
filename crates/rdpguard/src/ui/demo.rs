@@ -1,0 +1,173 @@
+//! `RDPGUARD_DEMO=1`: the UI talks to this in-memory fake instead of the service. For screenshots and
+//! UI work without elevation or a running service. Never touches the system.
+
+use chrono::{Duration, Utc};
+use rdpguard_core::ipc::{Request, Response};
+use rdpguard_core::model::*;
+use std::sync::{LazyLock, Mutex};
+
+pub fn enabled() -> bool {
+    std::env::var_os("RDPGUARD_DEMO").is_some()
+}
+
+struct Fake {
+    task: Option<RdpTask>,
+    white: Vec<Client>,
+    always: Vec<Client>,
+    settings: Settings,
+    bans: Vec<Ban>,
+    lockdown: bool,
+}
+
+static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
+    let now = Utc::now();
+    let mut open = RdpTask::new(now - Duration::minutes(5), Scope::WhiteList);
+    open.state = TaskState::Executed;
+    let mut close = RdpTask::new(now + Duration::minutes(42), Scope::CloseRdp);
+    close.is_revert_to_default = true;
+    open.next_task = Some(Box::new(close));
+    let c = |a: &str, n: &str, o: bool| Client { address: a.into(), name: n.into(), is_open: o };
+    let mut settings = Settings::default();
+    settings.telegram.allowed_chat_ids = vec![123456789];
+    Mutex::new(Fake {
+        task: Some(open),
+        white: vec![c("84.229.10.4", "בית", false), c("31.154.2.77", "משרד", false)],
+        always: vec![c("10.0.0.5", "שרת גיבוי", true)],
+        settings,
+        bans: vec![
+            Ban {
+                ip: "45.143.200.17".into(),
+                reason: "7 failed logons in 10 min (last user: administrator)".into(),
+                banned_at: now - Duration::minutes(20),
+                until: Some(now + Duration::minutes(40)),
+                failures: 7,
+            },
+            Ban { ip: "185.220.101.3".into(), reason: "manual".into(), banned_at: now - Duration::days(1), until: None, failures: 0 },
+        ],
+        lockdown: false,
+    })
+});
+
+pub fn handle(req: Request) -> Result<Response, String> {
+    let mut f = FAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let rdp = RdpState {
+        is_role_active: Some(!f.lockdown),
+        open_for_all: Some(false),
+        open_for_local: Some(false),
+        open_for_whitelist: Some(!f.lockdown && f.task.as_ref().is_some_and(|t| t.has_pending())),
+        open_for_local_and_whitelist: Some(false),
+        open_for_always_on: Some(!f.lockdown),
+        has_whitelist: !f.white.is_empty(),
+        has_always_on: !f.always.is_empty(),
+        port: 3389,
+        port_fallback: false,
+    };
+    Ok(match req {
+        Request::Status => Response::Status(Status {
+            version: rdpguard_core::VERSION.into(),
+            task: f.task.clone(),
+            rdp,
+            lockdown: f.lockdown,
+            default_scope: f.settings.default_state,
+            active_bans: f.bans.len(),
+            error: None,
+        }),
+        Request::Open { scope, minutes, start } => {
+            if f.task.as_ref().is_some_and(|t| t.has_pending()) {
+                return Err("An access window is already active or scheduled. Close or cancel it first.".into());
+            }
+            let begin = start.unwrap_or_else(Utc::now);
+            let mut t = RdpTask::new(begin, scope);
+            if start.is_none() {
+                t.state = TaskState::Executed;
+            }
+            let mut r = RdpTask::new(begin + Duration::minutes(minutes.into()), f.settings.default_state);
+            r.is_revert_to_default = true;
+            t.next_task = Some(Box::new(r));
+            f.task = Some(t);
+            f.lockdown = false;
+            Response::Ok
+        }
+        Request::SkipCountdown | Request::CancelTask { .. } => {
+            f.task = None;
+            Response::Ok
+        }
+        Request::Lockdown => {
+            f.task = None;
+            f.lockdown = true;
+            Response::Ok
+        }
+        Request::ApplyDefaultNow => Response::ApplyDefault(ApplyDefaultOutcome::Applied),
+        Request::GetLists => Response::Lists { white_list: f.white.clone(), always_on: f.always.clone() },
+        Request::SetWhiteList(l) => {
+            f.white = l;
+            Response::Ok
+        }
+        Request::SetAlwaysOn(l) => {
+            f.always = l;
+            Response::Ok
+        }
+        Request::GetSettings => Response::Settings(f.settings.clone()),
+        Request::SetSettings(s) => {
+            f.settings = s;
+            Response::Ok
+        }
+        Request::Diagnostics => Response::Diagnostics(Diagnostics {
+            state: rdp,
+            persisted_scope: Some("WhiteList".into()),
+            local_range: f.settings.local_network_range.clone(),
+            rules: vec![
+                RuleInfo {
+                    name: "Remote Desktop - User Mode (TCP-In)".into(),
+                    enabled: true,
+                    protocol: "TCP".into(),
+                    local_ports: "3389".into(),
+                    remote_addresses: "84.229.10.4/255.255.255.255,10.0.0.5/255.255.255.255,127.0.0.1/255.255.255.255".into(),
+                    grouping: "@FirewallAPI.dll,-28752".into(),
+                },
+                RuleInfo {
+                    name: "Remote Desktop - User Mode (UDP-In)".into(),
+                    enabled: true,
+                    protocol: "UDP".into(),
+                    local_ports: "3389".into(),
+                    remote_addresses: "84.229.10.4/255.255.255.255,10.0.0.5/255.255.255.255,127.0.0.1/255.255.255.255".into(),
+                    grouping: "@FirewallAPI.dll,-28752".into(),
+                },
+            ],
+            rdp_enabled: Some(true),
+            nla_required: Some(true),
+            port_listening: true,
+            error: None,
+        }),
+        Request::Sessions => Response::Sessions(vec![
+            SessionInfo { id: 1, win_station: "Console".into(), user: "OMER".into(), domain: "PC".into(), state: "Active".into(), ..Default::default() },
+            SessionInfo {
+                id: 3,
+                win_station: "RDP-Tcp#4".into(),
+                user: "admin".into(),
+                domain: "PC".into(),
+                client_name: "LAPTOP".into(),
+                client_address: "84.229.10.4".into(),
+                state: "Active".into(),
+            },
+            SessionInfo { id: 65536, win_station: "RDP-Tcp".into(), state: "Listen".into(), ..Default::default() },
+        ]),
+        Request::Kick { .. } => Response::Ok,
+        Request::Bans => Response::Bans(f.bans.clone()),
+        Request::Ban { ip } => {
+            f.bans.push(Ban { ip, reason: "manual".into(), banned_at: Utc::now(), until: None, failures: 0 });
+            Response::Ok
+        }
+        Request::Unban { ip } => {
+            f.bans.retain(|b| b.ip != ip);
+            Response::Ok
+        }
+        Request::Logs { .. } => Response::Logs(vec![
+            "2026-12-17 14:02:11.120 [INFO] Service starting (v1.0.0)".into(),
+            "2026-12-17 14:02:11.480 [INFO] Restored persisted RDP scope".into(),
+            "2026-12-17 14:20:03.002 [INFO] RDP scope applied: WhiteList".into(),
+            "2026-12-17 14:31:44.913 [WARN] Banned 45.143.200.17 (7 failed logons in 10 min)".into(),
+            "2026-12-17 14:40:00.000 [ERROR] example error line".into(),
+        ]),
+    })
+}

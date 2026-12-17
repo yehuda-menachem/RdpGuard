@@ -2,7 +2,7 @@
 //!
 //! Adapted from GPUI's `examples/input.rs` (gpui-pre 0.3.14, Zed Industries, Apache-2.0):
 //! http://www.apache.org/licenses/LICENSE-2.0 — modified: theme styling, public constructor,
-//! Windows key bindings.
+//! Windows key bindings, right-to-left display for Hebrew (RLE/PDF embedding, right alignment).
 #![allow(dead_code, unused_imports)]
 
 use std::ops::Range;
@@ -47,7 +47,15 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Lay the line out right-to-left and right-align it (Hebrew UI).
+    rtl: bool,
+    /// Horizontal offset of the painted line inside the box (right alignment).
+    last_shift: Pixels,
 }
+
+/// RIGHT-TO-LEFT EMBEDDING / POP DIRECTIONAL FORMATTING: give the line an RTL base direction.
+const RLE: &str = "\u{202B}";
+const PDF: &str = "\u{202C}";
 
 impl TextInput {
     pub fn new(placeholder: &str, cx: &mut Context<Self>) -> Self {
@@ -61,7 +69,21 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            rtl: crate::ui::is_rtl(),
+            last_shift: px(0.),
         }
+    }
+
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.content = text.into();
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self.marked_range = None;
+        cx.notify();
+    }
+
+    fn display_offset(&self) -> usize {
+        if self.rtl { RLE.len() } else { 0 }
     }
 
     pub fn text(&self) -> &str {
@@ -221,7 +243,10 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let off = self.display_offset();
+        line.closest_index_for_x(position.x - bounds.left() - self.last_shift)
+            .saturating_sub(off)
+            .min(self.content.len())
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -484,6 +509,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    shift: Pixels,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -530,10 +556,14 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), crate::theme::subtle().into())
+            (input.placeholder.clone(), crate::ui::theme::subtle().into())
         } else {
             (content, style.color)
         };
+        let off = input.display_offset();
+        let rtl = input.rtl;
+        let display_text: SharedString =
+            if rtl { format!("{RLE}{display_text}{PDF}").into() } else { display_text };
 
         let run = TextRun {
             len: display_text.len(),
@@ -546,7 +576,7 @@ impl Element for TextElement {
         let runs = if let Some(marked_range) = input.marked_range.as_ref() {
             vec![
                 TextRun {
-                    len: marked_range.start,
+                    len: marked_range.start + off,
                     ..run.clone()
                 },
                 TextRun {
@@ -559,7 +589,7 @@ impl Element for TextElement {
                     ..run.clone()
                 },
                 TextRun {
-                    len: display_text.len() - marked_range.end,
+                    len: display_text.len() - marked_range.end - off,
                     ..run
                 },
             ]
@@ -575,37 +605,37 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor);
+        // Right-align an RTL line inside the box.
+        let shift = if rtl { (bounds.size.width - line.width()).max(px(0.)) } else { px(0.) };
+        let left = bounds.left() + shift;
+        let cursor_pos = line.x_for_index(cursor + off);
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(left + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    crate::theme::signal(),
+                    crate::ui::theme::signal(),
                 )),
             )
         } else {
             (
                 Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    crate::theme::signal_wash(),
+                    {
+                        // RTL glyphs run right to left, so order the two edges.
+                        let a = left + line.x_for_index(selected_range.start + off);
+                        let b = left + line.x_for_index(selected_range.end + off);
+                        Bounds::from_corners(point(a.min(b), bounds.top()), point(a.max(b), bounds.bottom()))
+                    },
+                    crate::ui::theme::signal_wash(),
                 )),
                 None,
             )
         };
         PrepaintState {
+            shift,
             line: Some(line),
             cursor,
             selection,
@@ -632,8 +662,9 @@ impl Element for TextElement {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
+        let shift = prepaint.shift;
         line.paint(
-            bounds.origin,
+            point(bounds.origin.x + shift, bounds.origin.y),
             window.line_height(),
             gpui::TextAlign::Left,
             None,
@@ -651,6 +682,7 @@ impl Element for TextElement {
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.last_shift = shift;
         });
     }
 }
@@ -688,10 +720,10 @@ impl Render for TextInput {
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(8.))
-                    .bg(crate::theme::wash())
+                    .bg(crate::ui::theme::wash())
                     .border_1()
-                    .border_color(crate::theme::line_strong())
-                    .text_color(crate::theme::ink())
+                    .border_color(crate::ui::theme::line_strong())
+                    .text_color(crate::ui::theme::ink())
                     .child(TextElement { input: cx.entity() }),
             )
     }

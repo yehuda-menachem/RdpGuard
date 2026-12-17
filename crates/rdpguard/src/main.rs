@@ -6,12 +6,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
-mod gui;
+mod ui;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None => gui::run(),
+        None => ui::run(),
         Some(rdpguard_core::SERVICE_ARG) => std::process::exit(rdpguard_core::service::run()),
         Some(_) => {
             attach_parent_console();
@@ -27,7 +27,7 @@ fn attach_parent_console() {
     {
         const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn AttachConsole(process_id: u32) -> i32;
         }
         // SAFETY: AttachConsole takes a plain integer and has no memory-safety preconditions;

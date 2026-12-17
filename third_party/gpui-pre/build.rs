@@ -36,11 +36,22 @@ fn main() {
 
 #[cfg(feature = "windows-manifest")]
 fn embed_resource() {
-    let resource_dir = std::path::Path::new("resources/windows");
+    let mut resource_dir = std::path::PathBuf::from("resources/windows");
     let manifest = resource_dir.join("gpui.manifest.xml");
-    let rc_file = resource_dir.join("gpui.rc");
+    let mut rc_file = resource_dir.join("gpui.rc");
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed={}", rc_file.display());
+    // RdpGuard: `RDPGUARD_NO_ELEVATE=1` builds an asInvoker copy (dev screenshots, unelevated runs).
+    println!("cargo:rerun-if-env-changed=RDPGUARD_NO_ELEVATE");
+    if std::env::var_os("RDPGUARD_NO_ELEVATE").is_some() {
+        let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("no-elevate");
+        std::fs::create_dir_all(&out).unwrap();
+        let text = std::fs::read_to_string(&manifest).unwrap().replace("requireAdministrator", "asInvoker");
+        std::fs::write(out.join("gpui.manifest.xml"), text).unwrap();
+        std::fs::copy(&rc_file, out.join("gpui.rc")).unwrap();
+        rc_file = out.join("gpui.rc");
+        resource_dir = out;
+    }
     embed_resource::compile(rc_file, embed_resource::ParamsIncludeDirs([resource_dir]))
         .manifest_required()
         .unwrap();

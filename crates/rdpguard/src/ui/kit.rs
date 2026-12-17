@@ -1,0 +1,495 @@
+//! Reusable UI pieces. Every color/length comes from `theme`; every row goes through `row()` so the
+//! layout mirrors in Hebrew; every label goes through `t()` (in `ui`) so it renders RTL.
+
+use super::{Page, Store, ToastKind, is_rtl, nav_items, store, t, theme as th};
+use gpui::Context;
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*,
+    px,
+};
+
+// ---------------------------------------------------------------- layout
+
+/// Horizontal flex that mirrors in RTL (first child on the right in Hebrew).
+pub fn row() -> Div {
+    let d = div().flex();
+    if is_rtl() { d.flex_row_reverse() } else { d.flex_row() }
+}
+
+/// Vertical flex whose children hug the start side (right in Hebrew).
+pub fn col() -> Div {
+    let d = div().flex().flex_col();
+    if is_rtl() { d.items_end() } else { d.items_start() }
+}
+
+/// Text block aligned to the start side (use for paragraphs that may wrap).
+pub fn para(text: impl Into<SharedString>) -> Div {
+    let d = div().text_size(px(th::FS_14)).text_color(th::muted()).child(text.into());
+    if is_rtl() { d.text_right() } else { d }
+}
+
+pub fn small(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(th::FS_12)).text_color(th::subtle()).child(text.into())
+}
+
+pub fn strong(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(th::FS_14)).font_weight(FontWeight::SEMIBOLD).text_color(th::ink()).child(text.into())
+}
+
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    div().font_family(th::MONO_FONT).text_size(px(th::FS_12)).text_color(th::ink()).child(text.into())
+}
+
+/// A scrollable page: title row (title + optional actions on the end side) and a body column.
+pub fn page(id: &'static str, title: SharedString, actions: Option<AnyElement>, body: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .p(px(th::S_24))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(th::S_16))
+                .child(
+                    row()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(px(th::FS_20)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .children(actions),
+                )
+                .child(body),
+        )
+}
+
+pub fn card() -> Div {
+    div()
+        .p(px(th::S_20))
+        .rounded(px(th::R_12))
+        .bg(th::surface())
+        .border_1()
+        .border_color(th::line())
+        .flex()
+        .flex_col()
+        .gap(px(th::S_12))
+}
+
+/// Card with a heading.
+pub fn section(title: SharedString) -> Div {
+    card().child(strong(title))
+}
+
+/// Label above a control.
+pub fn field(label: SharedString, control: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(row().child(small(label))).child(control)
+}
+
+// ---------------------------------------------------------------- controls
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    /// Accent fill: the suggested action.
+    Primary,
+    /// Outline: every other action.
+    Standard,
+    /// Red fill: destructive.
+    Danger,
+    /// No chrome until hovered: small actions inside lists.
+    Subtle,
+}
+
+pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .h(px(32.))
+        .px(px(th::S_16))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(th::R_8))
+        .text_size(px(th::FS_14))
+        .cursor_pointer()
+        .child(label);
+    match variant {
+        Variant::Primary => base
+            .bg(th::signal())
+            .text_color(th::on_signal())
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.75)),
+        Variant::Danger => base
+            .bg(th::danger())
+            .text_color(th::on_signal())
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.75)),
+        Variant::Standard => base
+            .border_1()
+            .border_color(th::line_strong())
+            .text_color(th::ink())
+            .hover(|s| s.bg(th::wash()))
+            .active(|s| s.bg(th::wash_strong())),
+        Variant::Subtle => base
+            .h(px(26.))
+            .px(px(th::S_8))
+            .rounded(px(th::R_4))
+            .text_size(px(th::FS_12))
+            .text_color(th::muted())
+            .hover(|s| s.bg(th::wash_strong())),
+    }
+}
+
+/// Switch. The caller adds `.on_click(...)` to flip the value.
+pub fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    let knob = div().size(px(14.)).rounded_full().bg(if on { th::on_signal() } else { th::muted() });
+    let track = div()
+        .w(px(38.))
+        .h(px(20.))
+        .px(px(3.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(if on { th::signal() } else { th::line_strong() })
+        .bg(if on { th::signal() } else { th::wash() })
+        .child(knob);
+    // The knob sits at the "on" end: right in LTR, left in RTL.
+    let track = if on != is_rtl() { track.justify_end() } else { track.justify_start() };
+    div().id(id).cursor_pointer().child(track)
+}
+
+/// A labelled switch row: label on the start side, switch on the end side.
+pub fn toggle_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    row().items_center().justify_between().gap(px(th::S_12)).child(para(label)).child(toggle(id, on).on_click(on_click))
+}
+
+/// Segmented control: one option selected. `on_select(index)`.
+pub fn segmented(
+    id: &'static str,
+    options: Vec<SharedString>,
+    selected: usize,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = std::rc::Rc::new(on_select);
+    row()
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded(px(th::R_8))
+        .bg(th::wash())
+        .border_1()
+        .border_color(th::line())
+        .children(options.into_iter().enumerate().map(|(i, label)| {
+            let active = i == selected;
+            let f = on_select.clone();
+            div()
+                .id((id, i))
+                .h(px(28.))
+                .px(px(th::S_12))
+                .flex()
+                .items_center()
+                .rounded(px(th::R_4 + 2.))
+                .text_size(px(th::FS_12))
+                .cursor_pointer()
+                .when(active, |d| d.bg(th::overlay()).text_color(th::ink()).font_weight(FontWeight::SEMIBOLD))
+                .when(!active, |d| d.text_color(th::muted()).hover(|s| s.bg(th::wash())))
+                .on_click(move |_, w, cx| f(i, w, cx))
+                .child(label)
+        }))
+}
+
+// ---------------------------------------------------------------- status pieces
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Ok,
+    Warn,
+    Bad,
+    Accent,
+}
+
+fn tone_color(tone: Tone) -> Hsla {
+    match tone {
+        Tone::Neutral => th::subtle(),
+        Tone::Ok => th::ok(),
+        Tone::Warn => th::warn(),
+        Tone::Bad => th::danger(),
+        Tone::Accent => th::signal(),
+    }
+}
+
+/// Small pill with text.
+pub fn badge(text: impl Into<SharedString>, tone: Tone) -> Div {
+    let c = tone_color(tone);
+    let mut bg = c;
+    bg.a = 0.14;
+    div()
+        .px(px(th::S_8))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(bg)
+        .text_color(c)
+        .text_size(px(th::FS_12))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+
+/// Status tile: label, dot + on/off/mixed. `value=None` is "mixed"; `dim` greys it (not applicable).
+pub fn lamp(label: SharedString, value: Option<bool>, dim: bool) -> Div {
+    let (tone, text) = match (value, dim) {
+        (_, true) => (Tone::Neutral, t("לא רלוונטי", "N/A")),
+        (Some(true), _) => (Tone::Ok, t("פעיל", "On")),
+        (Some(false), _) => (Tone::Neutral, t("כבוי", "Off")),
+        (None, _) => (Tone::Warn, t("מעורב", "Mixed")),
+    };
+    let on = value == Some(true) && !dim;
+    div()
+        .flex_1()
+        .min_w(px(104.))
+        .p(px(th::S_12))
+        .rounded(px(th::R_8))
+        .border_1()
+        .border_color(if on { th::signal_wash() } else { th::line() })
+        .bg(if on { th::signal_wash() } else { th::wash() })
+        .when(dim, |d| d.opacity(0.55))
+        .flex()
+        .flex_col()
+        .gap(px(th::S_8))
+        .child(row().child(small(label)))
+        .child(
+            row()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(8.)).rounded_full().bg(if tone == Tone::Neutral { th::line_strong() } else { tone_color(tone) }))
+                .child(strong(text)),
+        )
+}
+
+/// Inline message strip.
+pub fn banner(tone: Tone, title: SharedString, body: Option<SharedString>) -> Div {
+    let c = tone_color(tone);
+    let mut bg = c;
+    bg.a = 0.10;
+    let mut border = c;
+    border.a = 0.35;
+    row()
+        .gap(px(th::S_12))
+        .p(px(th::S_12))
+        .rounded(px(th::R_8))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(div().w(px(4.)).rounded_full().bg(c))
+        .child(col().flex_1().gap(px(2.)).child(strong(title)).children(body.map(para)))
+}
+
+/// Empty-state line inside a card.
+pub fn empty(text: SharedString) -> Div {
+    div().py(px(th::S_20)).flex().justify_center().child(para(text))
+}
+
+// ---------------------------------------------------------------- table
+
+/// Simple table: header labels and rows of cells. `widths[i]` = flex weight of column i
+/// (0 = shrink to content). Columns mirror in RTL.
+pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
+    let cell = |w: f32| {
+        let d = div().min_w(px(0.)).px(px(th::S_8)).flex().items_center();
+        let d = if w > 0. { d.flex_grow(w).flex_shrink(1.).flex_basis(px(0.)) } else { d.flex_none() };
+        if is_rtl() { d.justify_end() } else { d }
+    };
+    let weights: Vec<f32> = widths.to_vec();
+    let header = row()
+        .h(px(32.))
+        .border_b_1()
+        .border_color(th::line())
+        .children(headers.into_iter().enumerate().map(|(i, h)| cell(weights.get(i).copied().unwrap_or(1.)).child(small(h))));
+    let body = rows.into_iter().map(|cells| {
+        row()
+            .min_h(px(38.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(th::line())
+            .hover(|s| s.bg(th::wash()))
+            .children(cells.into_iter().enumerate().map(|(i, c)| cell(weights.get(i).copied().unwrap_or(1.)).child(c)))
+    });
+    div().flex().flex_col().text_size(px(th::FS_14)).child(header).children(body)
+}
+
+// ---------------------------------------------------------------- shell pieces (used by Root)
+
+pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Context<super::Root>) -> impl IntoElement {
+    col()
+        .w(px(208.))
+        .h_full()
+        .flex_none()
+        .p(px(th::S_12))
+        .gap(px(2.))
+        .child(
+            row()
+                .items_center()
+                .gap(px(th::S_8))
+                .px(px(th::S_8))
+                .pt(px(th::S_4))
+                .pb(px(th::S_16))
+                .child(logo())
+                .child(col().child(strong("RdpGuard")).child(small(t("בקרת גישת RDP", "RDP access control")))),
+        )
+        .children(nav_items().into_iter().map(|(page, label)| {
+            let active = page == current && running;
+            row()
+                .id(SharedString::from(format!("nav-{page:?}")))
+                .w_full()
+                .h(px(34.))
+                .px(px(th::S_12))
+                .gap(px(th::S_8))
+                .items_center()
+                .rounded(px(th::R_8))
+                .text_size(px(th::FS_14))
+                .cursor_pointer()
+                .text_color(if active { th::ink() } else { th::muted() })
+                .when(active, |d| d.bg(th::wash_strong()))
+                .hover(|s| s.bg(th::wash()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.page = page;
+                        cx.notify();
+                    });
+                }))
+                .child(div().w(px(3.)).h(px(16.)).rounded(px(2.)).when(active, |d| d.bg(th::signal())))
+                .child(div().flex_1().when(is_rtl(), |d| d.flex().justify_end()).child(label))
+                .when(page == Page::Bans && bans > 0, |d| d.child(badge(bans.to_string(), Tone::Bad)))
+        }))
+        .child(div().flex_1())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(px(th::S_8))
+                .px(px(th::S_12))
+                .child(div().size(px(8.)).rounded_full().bg(if running { th::ok() } else { th::danger() }))
+                .child(small(if running { t("השירות פועל", "Service running") } else { t("השירות לא פועל", "Service not running") })),
+        )
+        .child(
+            row()
+                .id("theme-toggle")
+                .w_full()
+                .h(px(30.))
+                .px(px(th::S_12))
+                .items_center()
+                .rounded(px(th::R_8))
+                .cursor_pointer()
+                .hover(|s| s.bg(th::wash()))
+                .on_click(|_, window, _| {
+                    th::set_dark(!th::is_dark());
+                    window.refresh();
+                })
+                .child(small(if th::is_dark() { t("מצב בהיר", "Light mode") } else { t("מצב כהה", "Dark mode") })),
+        )
+}
+
+fn logo() -> Div {
+    // Monogram tile in the accent color.
+    div()
+        .size(px(28.))
+        .rounded(px(th::R_8))
+        .bg(th::signal())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(th::on_signal())
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(th::FS_14))
+        .child("R")
+}
+
+pub(super) fn toasts(s: &Store) -> Option<Div> {
+    if s.toasts.is_empty() {
+        return None;
+    }
+    let stack = div().absolute().bottom(px(th::S_20)).flex().flex_col().gap(px(th::S_8));
+    // Bottom corner on the content side (left in RTL, right in LTR).
+    let stack = if is_rtl() { stack.left(px(th::S_24)) } else { stack.right(px(th::S_24)) };
+    Some(stack.children(s.toasts.iter().map(|toast| {
+        let tone = match toast.kind {
+            ToastKind::Info => Tone::Neutral,
+            ToastKind::Ok => Tone::Ok,
+            ToastKind::Error => Tone::Bad,
+        };
+        row()
+            .max_w(px(420.))
+            .gap(px(th::S_8))
+            .items_center()
+            .px(px(th::S_16))
+            .py(px(th::S_12))
+            .rounded(px(th::R_12))
+            .bg(th::overlay())
+            .border_1()
+            .border_color(th::line_strong())
+            .shadow_lg()
+            .child(div().size(px(8.)).flex_none().rounded_full().bg(tone_color(tone)))
+            .child(para(toast.text.clone()).text_color(th::ink()))
+    })))
+}
+
+pub(super) fn dialog(s: &Store) -> Option<Div> {
+    let d = s.dialog.as_ref()?;
+    let ok_variant = if d.danger { Variant::Danger } else { Variant::Primary };
+    let mut veil = th::veil();
+    veil.a = 0.45;
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(veil)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("dialog")
+                    .w(px(440.))
+                    .p(px(th::S_20))
+                    .rounded(px(th::R_12))
+                    .bg(th::overlay())
+                    .border_1()
+                    .border_color(th::line_strong())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(th::S_12))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(row().child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(d.title.clone())))
+                    .child(para(d.body.clone()))
+                    .child(
+                        row()
+                            .gap(px(th::S_8))
+                            .pt(px(th::S_8))
+                            .child(button("dlg-ok", d.ok_label.clone(), ok_variant).on_click(|_, window, cx| {
+                                let st = store(cx);
+                                let dialog = st.update(cx, |s, cx| {
+                                    cx.notify();
+                                    s.dialog.take()
+                                });
+                                if let Some(dialog) = dialog {
+                                    (dialog.on_ok)(window, cx);
+                                }
+                            }))
+                            .child(button("dlg-cancel", t("ביטול", "Cancel"), Variant::Standard).on_click(|_, _, cx| {
+                                store(cx).update(cx, |s, cx| {
+                                    s.dialog = None;
+                                    cx.notify();
+                                })
+                            })),
+                    ),
+            ),
+    )
+}
