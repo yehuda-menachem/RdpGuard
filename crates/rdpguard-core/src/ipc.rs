@@ -52,11 +52,8 @@ pub enum Response {
 /// Send one request to the service and wait for its reply.
 pub fn call(req: &Request) -> Result<Response> {
     use std::io::{BufRead, BufReader, Write};
-    let mut pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(PIPE_NAME)
-        .context("RdpGuard service is not reachable (is it installed and running? run as Administrator)")?;
+    let mut pipe =
+        open_pipe().context("RdpGuard service is not reachable (is it installed and running? run as Administrator)")?;
     verify_server(&pipe)?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
@@ -67,6 +64,27 @@ pub fn call(req: &Request) -> Result<Response> {
         bail!("service closed the pipe without replying");
     }
     Ok(serde_json::from_str(&reply)?)
+}
+
+/// Open the service pipe. The server listens on one instance at a time, so a client that arrives
+/// while another is being handed off gets ERROR_PIPE_BUSY: wait for a free instance and retry,
+/// as Windows documents for named pipe clients.
+fn open_pipe() -> std::io::Result<std::fs::File> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let open = || std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME);
+    for _ in 0..10 {
+        match open() {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                // SAFETY: a valid NUL-terminated wide string that outlives the call. The result is
+                // ignored: on timeout we simply try to open again.
+                let _ = unsafe {
+                    windows::Win32::System::Pipes::WaitNamedPipeW(&windows::core::HSTRING::from(PIPE_NAME), 1000)
+                };
+            }
+            r => return r,
+        }
+    }
+    open()
 }
 
 /// Refuse to talk to a pipe that is not served by the installed RdpGuard service: a process that
