@@ -364,7 +364,14 @@ pub fn banner(tone: Tone, title: SharedString, body: Option<SharedString>) -> Di
         .border_1()
         .border_color(th::tint(c, 0.30))
         .child(div().h(px(20.)).flex().items_center().child(div().size(px(8.)).rounded_full().bg(c)))
-        .child(col().flex_1().gap(px(2.)).child(strong(title)).children(body.map(para)))
+        // min_w(0) + full-width lines let long text wrap instead of pushing trailing actions off-screen.
+        .child(col().flex_1().min_w(px(0.)).gap(px(2.)).child(fill(strong(title))).children(body.map(|b| fill(para(b)))))
+}
+
+/// Stretch a text line to its column so it wraps, keeping start-side alignment.
+fn fill(d: Div) -> Div {
+    let d = d.w_full();
+    if is_rtl() { d.text_right() } else { d }
 }
 
 /// Empty-state line inside a card.

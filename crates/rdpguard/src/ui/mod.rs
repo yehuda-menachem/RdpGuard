@@ -178,6 +178,13 @@ pub fn act(cx: &mut App, req: Request, ok_text: SharedString) {
 /// Off the UI thread: is the installed service binary this build, and is a legacy service installed?
 pub fn check_service_binary(cx: &mut App) {
     if demo::enabled() {
+        // RDPGUARD_DEMO_BANNERS=1 shows both service banners, for layout checks.
+        if std::env::var_os("RDPGUARD_DEMO_BANNERS").is_some() {
+            store(cx).update(cx, |s, _| {
+                s.service_outdated = true;
+                s.legacy = vec!["RdpWatcherService".into()];
+            });
+        }
         return;
     }
     let bg = cx.background_executor().clone();
@@ -393,7 +400,7 @@ impl Render for Root {
                         "The RdpWatcher service rewrites the same RDP firewall rules and overrides RdpGuard. Removing it is recommended.",
                     )),
                 )
-                .child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx))),
+                .child(div().flex_none().child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx)))),
             )
         });
         let update_bar = (running && s.service_outdated).then(|| {
@@ -409,6 +416,7 @@ impl Render for Root {
                 )
                 .child(
                     kit::row()
+                        .flex_none()
                         .items_center()
                         .gap(px(theme::S_8))
                         .children(s.updating.then(|| kit::busy_dot("svc-update-busy", theme::signal())))

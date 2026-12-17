@@ -57,6 +57,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **Banner wrap fix** (2026-12-17): `kit::banner` text column could not shrink, so long text overflowed and pushed the action button (e.g. "Update the service") off the card. The column now has `min_w(0)` and full-width lines that wrap; banner buttons are `flex_none`. Demo hook `RDPGUARD_DEMO_BANNERS=1` shows both service banners.
 - **Pipe busy fix** (2026-12-17): the service listens on one pipe instance at a time, so concurrent UI requests sometimes got `All pipe instances are busy (231)`. The client now waits with `WaitNamedPipeW` (1 s) and retries, up to 10 times.
 - **Motion** (2026-12-17): GPUI `with_animation`, short and purposeful only. Pages ease in when switched (180 ms fade + 6 px rise). Toasts slide in and fade out over their 4 s life. The confirm dialog fades its veil and lifts its card. While a window is open, a dot breathes and the time-left bar glides (recomputed per frame, 30 fps cap) instead of stepping every second. The Install/Start/Update service buttons show a pulsing dot while busy. Hover stays an instant color step, because GPUI has no style transitions. Helpers: `kit::enter`, `kit::breathe`, `kit::busy_dot`.
 - **Parity fixes** (2026-12-17), from the RdpWatcher audit:
