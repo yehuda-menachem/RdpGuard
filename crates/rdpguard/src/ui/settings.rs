@@ -527,8 +527,10 @@ impl SettingsPage {
                 .gap(px(6.))
                 .child(div().size(px(8.)).rounded_full().bg(th::warn()))
                 .child(kit::para(t("יש שינויים שלא נשמרו", "You have unsaved changes")).text_color(th::ink()))
-        } else {
+        } else if self.base.is_some() {
             row().child(hint_small(t("כל השינויים נשמרו", "All changes saved")))
+        } else {
+            row() // Not loaded yet: claim nothing.
         };
         row()
             .items_center()
