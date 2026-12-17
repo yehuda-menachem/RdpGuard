@@ -2310,6 +2310,7 @@ name = "rdpguard"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "rdpguard-core",
  "serde",
  "serde_json",

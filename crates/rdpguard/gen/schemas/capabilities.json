@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Main window: core APIs only. App commands (ipc, service_*) are allowed by default.","local":true,"windows":["main"],"permissions":["core:default"]}}

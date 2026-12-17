@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RdpGuard</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="i18n.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="icon.png" alt="" class="brand-icon">
+      <div>
+        <div class="brand-name">RdpGuard</div>
+        <div class="brand-sub" data-i18n="tagline"></div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item" data-view="home"><span class="nav-glyph">&#9673;</span><span data-i18n="nav_home"></span></button>
+      <button class="nav-item" data-view="lists"><span class="nav-glyph">&#9776;</span><span data-i18n="nav_lists"></span></button>
+      <button class="nav-item" data-view="sessions"><span class="nav-glyph">&#9635;</span><span data-i18n="nav_sessions"></span><span class="nav-badge" id="badge-sessions" hidden></span></button>
+      <button class="nav-item" data-view="bans"><span class="nav-glyph">&#8856;</span><span data-i18n="nav_bans"></span><span class="nav-badge warn" id="badge-bans" hidden></span></button>
+      <button class="nav-item" data-view="settings"><span class="nav-glyph">&#9881;</span><span data-i18n="nav_settings"></span></button>
+      <button class="nav-item" data-view="diag"><span class="nav-glyph">&#9783;</span><span data-i18n="nav_diag"></span></button>
+      <button class="nav-item" data-view="logs"><span class="nav-glyph">&#8801;</span><span data-i18n="nav_logs"></span></button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="svc-pill" id="svc-pill"><span class="dot"></span><span id="svc-pill-text"></span></div>
+      <div class="ver" id="sidebar-version"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="banner-area"></div>
+
+    <!-- Service gate -->
+    <section class="view" id="view-gate" hidden>
+      <div class="gate">
+        <div class="gate-mark">&#9888;</div>
+        <h1 data-i18n="gate_title"></h1>
+        <p class="gate-state" id="gate-state"></p>
+        <p class="muted" data-i18n="gate_body"></p>
+        <div class="gate-actions">
+          <button class="btn primary" id="gate-install" data-i18n="gate_install"></button>
+          <button class="btn" id="gate-start" data-i18n="gate_start"></button>
+          <button class="btn ghost" id="gate-retry" data-i18n="gate_retry"></button>
+        </div>
+        <p class="gate-progress" id="gate-progress" hidden><span class="spinner"></span><span id="gate-progress-text"></span></p>
+        <p class="muted small" data-i18n="gate_admin_hint"></p>
+      </div>
+    </section>
+
+    <!-- Home -->
+    <section class="view" id="view-home" hidden>
+      <header class="view-head">
+        <h1 data-i18n="home_title"></h1>
+        <div class="head-meta" id="home-meta"></div>
+      </header>
+
+      <div id="home-alerts"></div>
+
+      <div class="card lamps-card">
+        <div class="lamps" id="home-lamps"></div>
+        <div class="lamps-foot" id="home-port"></div>
+      </div>
+
+      <div class="home-grid">
+        <div class="card" id="home-window" hidden>
+          <div class="window-kicker" id="win-kicker"></div>
+          <div class="window-scope" id="win-scope"></div>
+          <div class="countdown" id="win-countdown"></div>
+          <div class="window-then muted" id="win-then"></div>
+          <div class="row gap">
+            <button class="btn primary" id="win-skip"></button>
+            <button class="btn ghost" id="win-cancel" data-i18n="cancel_window"></button>
+          </div>
+        </div>
+
+        <form class="card" id="home-form" novalidate>
+          <h2 data-i18n="open_title"></h2>
+          <div class="field">
+            <span class="label" data-i18n="target"></span>
+            <div class="scope-grid" id="open-scope"></div>
+            <div class="hint warn-text" id="open-same-default" hidden data-i18n="same_as_default"></div>
+          </div>
+          <div class="field">
+            <span class="label" data-i18n="duration"></span>
+            <div class="presets" id="open-presets"></div>
+            <div class="duration">
+              <label><input type="number" id="open-days" min="0" max="365" value="0"><span data-i18n="days"></span></label>
+              <label><input type="number" id="open-hours" min="0" max="23" value="1"><span data-i18n="hours"></span></label>
+              <label><input type="number" id="open-minutes" min="0" max="59" value="0"><span data-i18n="minutes"></span></label>
+            </div>
+          </div>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="open-later"><span data-i18n="start_later"></span></label>
+            <input type="datetime-local" id="open-start" hidden>
+          </div>
+          <div class="form-error" id="open-error" hidden></div>
+          <button type="submit" class="btn primary wide" id="open-submit" data-i18n="open_btn"></button>
+        </form>
+
+        <div class="card danger-card">
+          <h2 data-i18n="lockdown_heading"></h2>
+          <p class="muted" data-i18n="lockdown_desc"></p>
+          <button class="btn danger big" id="lockdown-btn" data-i18n="lockdown_btn"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Lists -->
+    <section class="view" id="view-lists" hidden>
+      <header class="view-head">
+        <h1 data-i18n="lists_title"></h1>
+        <div class="tabs" id="lists-tabs">
+          <button class="tab" data-list="white_list" data-i18n="tab_whitelist"></button>
+          <button class="tab" data-list="always_on" data-i18n="tab_always_on"></button>
+        </div>
+      </header>
+      <div class="card">
+        <p class="muted" id="lists-hint"></p>
+        <div id="lists-table"></div>
+        <div class="row gap between">
+          <button class="btn" id="lists-add" data-i18n="add"></button>
+          <div class="row gap">
+            <span class="dirty" id="lists-dirty" hidden data-i18n="unsaved"></span>
+            <button class="btn ghost" id="lists-reload" data-i18n="reload"></button>
+            <button class="btn primary" id="lists-save" data-i18n="save"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sessions -->
+    <section class="view" id="view-sessions" hidden>
+      <header class="view-head">
+        <h1 data-i18n="sessions_title"></h1>
+        <span class="muted small" data-i18n="auto_refresh_3s"></span>
+      </header>
+      <div class="card" id="sessions-body"></div>
+    </section>
+
+    <!-- Bans -->
+    <section class="view" id="view-bans" hidden>
+      <header class="view-head">
+        <h1 data-i18n="bans_title"></h1>
+        <form class="row gap" id="ban-form" novalidate>
+          <input type="text" id="ban-ip" class="mono" data-i18n-ph="ban_placeholder" spellcheck="false" autocomplete="off">
+          <button type="submit" class="btn danger" data-i18n="ban_btn"></button>
+        </form>
+      </header>
+      <div id="bans-note"></div>
+      <div class="card" id="bans-body"></div>
+    </section>
+
+    <!-- Settings -->
+    <section class="view" id="view-settings" hidden>
+      <header class="view-head">
+        <h1 data-i18n="nav_settings"></h1>
+        <button class="btn primary" id="set-save" data-i18n="save_settings"></button>
+      </header>
+      <form id="settings-form" novalidate>
+        <div class="card">
+          <h2 data-i18n="set_general"></h2>
+          <div class="grid2">
+            <label class="field"><span class="label" data-i18n="set_language"></span>
+              <select id="set-language"><option value="he">עברית</option><option value="en">English</option></select>
+            </label>
+            <label class="field"><span class="label" data-i18n="set_local_range"></span>
+              <input type="text" id="set-range" class="mono" spellcheck="false" autocomplete="off">
+              <span class="hint" data-i18n="set_local_range_hint"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="set_access"></h2>
+          <div class="field">
+            <span class="label" data-i18n="set_default_scope"></span>
+            <div class="row gap wrap">
+              <select id="set-default"></select>
+              <button type="button" class="btn" id="set-apply-default" data-i18n="apply_default_now"></button>
+            </div>
+            <span class="hint" data-i18n="default_hint"></span>
+            <div class="outcome" id="set-outcome" hidden></div>
+          </div>
+          <label class="check"><input type="checkbox" id="set-suppress"><span data-i18n="set_suppress_warning"></span></label>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="bf_title"></h2>
+          <label class="check"><input type="checkbox" id="bf-enabled"><span data-i18n="bf_enabled"></span></label>
+          <div class="grid3">
+            <label class="field"><span class="label" data-i18n="bf_threshold"></span><input type="number" id="bf-threshold" min="1" max="1000"></label>
+            <label class="field"><span class="label" data-i18n="bf_window"></span><input type="number" id="bf-window" min="1" max="10080"></label>
+            <label class="field"><span class="label" data-i18n="bf_ban"></span><input type="number" id="bf-ban" min="0" max="525600"></label>
+          </div>
+          <span class="hint" data-i18n="bf_hint"></span>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="tg_title"></h2>
+          <label class="check"><input type="checkbox" id="tg-enabled"><span data-i18n="tg_enabled"></span></label>
+          <div class="grid2">
+            <label class="field"><span class="label" data-i18n="tg_token"></span>
+              <span class="row gap">
+                <input type="password" id="tg-token" class="mono grow" spellcheck="false" autocomplete="off">
+                <button type="button" class="btn ghost" id="tg-show" data-i18n="show"></button>
+              </span>
+            </label>
+            <label class="field"><span class="label" data-i18n="tg_chats"></span>
+              <input type="text" id="tg-chats" class="mono" spellcheck="false" autocomplete="off" placeholder="123456789, -1001234567890">
+              <span class="hint" data-i18n="tg_chats_hint"></span>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="tg-notify-sessions"><span data-i18n="tg_notify_sessions"></span></label>
+          <label class="check"><input type="checkbox" id="tg-notify-bans"><span data-i18n="tg_notify_bans"></span></label>
+          <ol class="howto">
+            <li data-i18n="tg_howto_1"></li>
+            <li data-i18n="tg_howto_2"></li>
+            <li data-i18n="tg_howto_3"></li>
+          </ol>
+        </div>
+        <div class="form-error" id="set-error" hidden></div>
+      </form>
+
+      <div class="card">
+        <h2 data-i18n="svc_title"></h2>
+        <p class="muted" data-i18n="svc_desc"></p>
+        <button class="btn danger" id="svc-uninstall" data-i18n="svc_uninstall"></button>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="about_title"></h2>
+        <p id="about-version"></p>
+        <p class="muted" data-i18n="about_body"></p>
+      </div>
+    </section>
+
+    <!-- Diagnostics -->
+    <section class="view" id="view-diag" hidden>
+      <header class="view-head">
+        <h1 data-i18n="diag_title"></h1>
+        <button class="btn" id="diag-refresh" data-i18n="refresh"></button>
+      </header>
+      <div id="diag-body"></div>
+    </section>
+
+    <!-- Logs -->
+    <section class="view" id="view-logs" hidden>
+      <header class="view-head">
+        <h1 data-i18n="logs_title"></h1>
+        <div class="row gap">
+          <input type="search" id="logs-filter" data-i18n-ph="logs_filter">
+          <button class="btn" id="logs-refresh" data-i18n="refresh"></button>
+        </div>
+      </header>
+      <div class="logbox mono" id="logs-body" dir="ltr"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="modal">
+  <form method="dialog" class="modal-inner">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body" class="modal-body"></div>
+    <label class="check" id="modal-check-wrap" hidden><input type="checkbox" id="modal-check"><span id="modal-check-text"></span></label>
+    <div class="row gap end">
+      <button value="cancel" class="btn ghost" id="modal-cancel"></button>
+      <button value="ok" class="btn primary" id="modal-ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>
