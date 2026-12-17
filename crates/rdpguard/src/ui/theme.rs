@@ -140,6 +140,18 @@ pub fn on_signal() -> Hsla {
 pub fn danger() -> Hsla {
     rgb(p().danger).into()
 }
+/// A fill one step toward the ink (lighter on dark, darker on light): hover/press of filled buttons.
+pub fn step(c: Hsla, amount: f32) -> Hsla {
+    let mut c = c;
+    c.l = if is_dark() { (c.l + amount).min(1.) } else { (c.l - amount).max(0.) };
+    c
+}
+/// `c` at opacity `a` (tinted washes and hairlines of a state color).
+pub fn tint(c: Hsla, a: f32) -> Hsla {
+    let mut c = c;
+    c.a = a;
+    c
+}
 pub fn ok() -> Hsla {
     rgb(p().ok).into()
 }
@@ -157,6 +169,7 @@ pub const S_12: f32 = 12.;
 pub const S_16: f32 = 16.;
 pub const S_20: f32 = 20.;
 pub const S_24: f32 = 24.;
+pub const S_32: f32 = 32.;
 /// Controls up to 24 px, badges.
 pub const R_4: f32 = 4.;
 /// Buttons, text boxes, rows, cards.
@@ -165,6 +178,7 @@ pub const R_8: f32 = 8.;
 pub const R_12: f32 = 12.;
 pub const FS_12: f32 = 12.;
 pub const FS_14: f32 = 14.;
+pub const FS_16: f32 = 16.;
 pub const FS_20: f32 = 20.;
 pub const UI_FONT: &str = "Segoe UI Variable Text";
 pub const MONO_FONT: &str = "Cascadia Mono";
