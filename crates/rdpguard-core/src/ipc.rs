@@ -57,6 +57,7 @@ pub fn call(req: &Request) -> Result<Response> {
         .write(true)
         .open(PIPE_NAME)
         .context("RdpGuard service is not reachable (is it installed and running? run as Administrator)")?;
+    verify_server(&pipe)?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
     pipe.write_all(line.as_bytes())?;
@@ -66,6 +67,25 @@ pub fn call(req: &Request) -> Result<Response> {
         bail!("service closed the pipe without replying");
     }
     Ok(serde_json::from_str(&reply)?)
+}
+
+/// Refuse to talk to a pipe that is not served by the installed RdpGuard service: a process that
+/// grabbed the pipe name first could otherwise read requests (incl. the Telegram token in settings).
+/// Debug builds skip the check so `--service` can run in a console.
+fn verify_server(pipe: &std::fs::File) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let mut pid = 0u32;
+    // SAFETY: valid pipe handle owned by `pipe` for the duration of the call.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }?;
+    match crate::service::process_id() {
+        Some(svc) if svc == pid => Ok(()),
+        _ => bail!("The pipe is not served by the RdpGuard service (pid {pid}); refusing to connect."),
+    }
 }
 
 /// `call`, turning `Response::Error` into an `Err`.

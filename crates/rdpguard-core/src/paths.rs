@@ -38,14 +38,14 @@ pub fn bans() -> PathBuf {
 /// Lock the data root to SYSTEM + Administrators and drop the inherited %ProgramData% ACL (which lets
 /// any user create files there). These files drive the firewall, and the service exe lives here.
 pub fn harden_root_acl() -> anyhow::Result<()> {
-    use windows::core::{HSTRING, PCWSTR};
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetFileSecurityW, SDDL_REVISION_1,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{
         DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR,
+        PSECURITY_DESCRIPTOR, SetFileSecurityW,
     };
 
     let root = root();
@@ -57,7 +57,7 @@ pub fn harden_root_acl() -> anyhow::Result<()> {
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None)?;
         let r = SetFileSecurityW(
-            PCWSTR(HSTRING::from(root.as_os_str()).as_ptr()),
+            &HSTRING::from(root.as_os_str()),
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             sd,
         );
