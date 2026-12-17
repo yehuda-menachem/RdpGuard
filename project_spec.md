@@ -57,6 +57,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.0 design** (2026-12-17): shell and home refined. The status lamps became one framed strip: an off lamp is a hollow ring, so the state is readable without color. The open-window clock is the only orange element, with a bar for the time left. Apply now and Lock down are now outlined, not filled. Header meta is plain text. Filled buttons change color on hover instead of fading. Banners lost their side stripe. The sidebar footer pairs service health with a light/dark segmented switch. Dates inside Hebrew copy keep LTR order.
 - **1.1.0 fix** (2026-12-17): the service crashed at startup (access violation): COM was closed before the firewall rule objects were released. COM is now not closed per call.
 - **1.1.0** (2026-12-17): the UI rewritten from Tauri/HTML to native GPUI, 100% Rust, with Arke's design.
 - **1.0.0** (2026-12-17): initial port. Parity with RdpWatcher v4 plus brute-force protection, a session monitor, a CLI and a Telegram bot. Intentional differences are listed in [PORTING.md](PORTING.md).

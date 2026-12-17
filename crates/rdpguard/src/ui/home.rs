@@ -3,7 +3,7 @@
 
 use super::kit::{self, Tone, Variant, col, row};
 use super::text_input::TextInput;
-use super::{Store, ToastKind, act, confirm, store, t, theme as th, toast};
+use super::{Store, ToastKind, act, confirm, is_rtl, store, t, theme as th, toast};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use gpui::{Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
 use rdpguard_core::ipc::Request;
@@ -32,7 +32,7 @@ fn scope_hint(s: Scope) -> SharedString {
 /// The running / scheduled window the home screen counts down, if any.
 enum Win {
     /// Open leg ran; counts down to the revert.
-    Open { scope: Scope, until: DateTime<Utc>, end: Scope },
+    Open { scope: Scope, from: DateTime<Utc>, until: DateTime<Utc>, end: Scope },
     /// Not started yet.
     Scheduled { id: String, scope: Scope, at: DateTime<Utc>, until: Option<DateTime<Utc>> },
 }
@@ -43,7 +43,7 @@ fn active_window(st: &Status) -> Option<Win> {
     let end_of = |leg: &RdpTask| if leg.is_revert_to_default { st.default_scope } else { leg.action };
     if task.is_window_open(now) {
         let next = task.next_task.as_deref()?;
-        return Some(Win::Open { scope: task.action, until: next.date, end: end_of(next) });
+        return Some(Win::Open { scope: task.action, from: task.date, until: next.date, end: end_of(next) });
     }
     if task.state == TaskState::InQueue && task.date > now {
         let until = task.next_task.as_deref().filter(|n| n.state == TaskState::InQueue).map(|n| n.date);
@@ -60,6 +60,12 @@ fn hms(secs: i64) -> String {
 
 fn local(t: DateTime<Utc>) -> String {
     t.with_timezone(&Local).format("%d/%m %H:%M").to_string()
+}
+
+/// Data inside Hebrew copy keeps its own left-to-right order (LRE … PDF: the shaper honours
+/// embeddings, like the RLE wrap in `t()`, but not the newer isolates).
+fn ltr(s: String) -> String {
+    format!("\u{202A}{s}\u{202C}")
 }
 
 const PRESETS: [(u32, &str, &str); 5] =
@@ -108,7 +114,7 @@ impl Home {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let Some(minutes) = self.typed_minutes(cx).filter(|m| *m >= 1) else {
-            toast(cx, t("משך לא תקין — לפחות דקה אחת.", "Invalid duration — at least one minute."), ToastKind::Error);
+            toast(cx, t("משך לא תקין: לפחות דקה אחת.", "Invalid duration: at least one minute."), ToastKind::Error);
             return;
         };
         let start = if self.later {
@@ -133,7 +139,7 @@ impl Home {
         let suppress = st.settings.as_ref().is_some_and(|s| s.suppress_internet_warning);
 
         if scope == Scope::WhiteList && !rdp.has_whitelist {
-            toast(cx, t("הרשימה הלבנה ריקה — הוסף כתובת במסך הרשימות.", "The whitelist is empty — add an address on the Lists page."), ToastKind::Error);
+            toast(cx, t("הרשימה הלבנה ריקה. הוסף כתובת במסך הרשימות.", "The whitelist is empty. Add an address on the Lists page."), ToastKind::Error);
             return;
         }
         let req = Request::Open { scope, minutes, start };
@@ -163,38 +169,45 @@ impl Home {
 
     fn indicators(st: &Status) -> impl IntoElement {
         let r = &st.rdp;
-        row()
-            .flex_wrap()
-            .gap(px(th::S_8))
-            .child(kit::lamp(t("חוקי RDP", "RDP rules"), r.is_role_active, false))
-            .child(kit::lamp(t("מורשות תמיד", "Always-on"), r.open_for_always_on, !r.has_always_on))
-            .child(kit::lamp(t("רשימה לבנה", "Whitelist"), r.open_for_whitelist, !r.has_whitelist))
-            .child(kit::lamp(t("מקומי + רשימה", "Local + list"), r.open_for_local_and_whitelist, false))
-            .child(kit::lamp(t("רשת מקומית", "Local network"), r.open_for_local, false))
-            .child(kit::lamp(t("כל הכתובות", "All addresses"), r.open_for_all, false))
+        kit::status_strip(vec![
+            kit::lamp(t("חוקי RDP", "RDP rules"), r.is_role_active, false),
+            kit::lamp(t("מורשות תמיד", "Always-on"), r.open_for_always_on, !r.has_always_on),
+            kit::lamp(t("רשימה לבנה", "Whitelist"), r.open_for_whitelist, !r.has_whitelist),
+            kit::lamp(t("מקומי + רשימה", "Local + list"), r.open_for_local_and_whitelist, false),
+            kit::lamp(t("רשת מקומית", "Local network"), r.open_for_local, false),
+            kit::lamp(t("כל הכתובות", "All addresses"), r.open_for_all, false),
+        ])
     }
 
     fn window_card(&self, win: Win, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
+        // Share of the open window still left (None while scheduled): drives the bar under the clock.
+        let left = match &win {
+            Win::Open { from, until, .. } => {
+                let total = (*until - *from).num_seconds().max(1) as f32;
+                Some(((*until - now).num_seconds() as f32 / total).clamp(0., 1.))
+            }
+            Win::Scheduled { .. } => None,
+        };
         let (kicker, scope, target, then) = match &win {
-            Win::Open { scope, until, end } => (
-                t("הגישה פתוחה — נסגרת בעוד", "Access is open — closes in"),
+            Win::Open { scope, until, end, .. } => (
+                t(format!("הגישה פתוחה עד {}, נסגרת בעוד", ltr(local(*until))), format!("Access is open until {}, closes in", local(*until))),
                 *scope,
                 *until,
                 t(format!("לאחר מכן: {}", scope_name(*end)), format!("Then: {}", scope_name(*end))),
             ),
             Win::Scheduled { scope, at, until, .. } => (
-                t("חלון מתוזמן — נפתח בעוד", "Scheduled window — opens in"),
+                t("חלון מתוזמן, נפתח בעוד", "Scheduled window, opens in"),
                 *scope,
                 *at,
                 match until {
-                    Some(u) => t(format!("פתוח עד {}", local(*u)), format!("Open until {}", local(*u))),
+                    Some(u) => t(format!("פתוח עד {}", ltr(local(*u))), format!("Open until {}", local(*u))),
                     None => SharedString::default(),
                 },
             ),
         };
         let action = match win {
-            Win::Open { end, .. } => kit::button("skip", t(format!("החל עכשיו: {}", scope_name(end)), format!("Apply now: {}", scope_name(end))), Variant::Primary)
+            Win::Open { end, .. } => kit::button("skip", t(format!("החל עכשיו: {}", scope_name(end)), format!("Apply now: {}", scope_name(end))), Variant::Standard)
                 .on_click(cx.listener(|_, _, _, cx| {
                     confirm(
                         cx,
@@ -217,19 +230,27 @@ impl Home {
         kit::card()
             .flex_1()
             .items_center()
-            .gap(px(th::S_12))
-            .child(kit::small(kicker))
+            .py(px(th::S_32))
+            .gap(px(0.))
             .child(div().text_size(px(th::FS_20)).font_weight(FontWeight::SEMIBOLD).child(scope_name(scope)))
+            .child(div().pt(px(th::S_4)).text_size(px(th::FS_14)).text_color(th::muted()).child(kicker))
             .child(
                 div()
+                    .pt(px(th::S_16))
                     .font_family(th::MONO_FONT)
-                    .text_size(px(46.))
+                    .text_size(px(48.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(th::signal())
                     .child(hms((target - now).num_seconds())),
             )
-            .child(kit::small(then))
-            .child(action)
+            // Time left of the window, shrinking toward the end side.
+            .children(left.map(|f| {
+                let bar = div().h_full().rounded_full().bg(th::signal()).w(gpui::relative(f));
+                let track = div().w(px(280.)).h(px(4.)).mt(px(th::S_12)).rounded_full().bg(th::wash_strong()).flex();
+                if is_rtl() { track.justify_end().child(bar) } else { track.child(bar) }
+            }))
+            .child(div().pt(px(th::S_16)).child(kit::small(then)))
+            .child(div().pt(px(th::S_16)).child(action))
     }
 
     fn open_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -258,13 +279,15 @@ impl Home {
         let preset_idx = PRESETS.iter().position(|(m, ..)| *m == self.minutes).unwrap_or(usize::MAX);
         let later = self.later;
         let this = cx.entity();
+        // Label + control groups: tight inside (8), generous between (20).
+        let group = |label: SharedString, control: gpui::AnyElement| col().w_full().gap(px(th::S_8)).child(row().child(kit::small(label))).child(control);
         kit::card()
             .flex_1()
-            .child(kit::strong(t("פתיחת גישה", "Open access")))
-            .child(kit::small(t("היקף", "Scope")))
-            .child(row().flex_wrap().gap(px(th::S_8)).children(tiles))
-            .child(kit::small(t("משך", "Duration")))
-            .child(
+            .gap(px(th::S_20))
+            .child(row().child(div().text_size(px(th::FS_16)).font_weight(FontWeight::SEMIBOLD).child(t("פתיחת גישה", "Open access"))))
+            .child(group(t("היקף", "Scope"), row().w_full().flex_wrap().gap(px(th::S_8)).children(tiles).into_any_element()))
+            .child(group(
+                t("משך", "Duration"),
                 row()
                     .gap(px(th::S_12))
                     .items_center()
@@ -272,9 +295,16 @@ impl Home {
                     .child(kit::segmented("presets", PRESETS.iter().map(|(_, he, en)| t(*he, *en)).collect(), preset_idx, move |i, _, cx| {
                         this.update(cx, |h, cx| h.set_minutes(PRESETS[i].0, cx))
                     }))
-                    .child(row().gap(px(6.)).items_center().child(div().w(px(56.)).child(self.hours_in.clone())).child(kit::small(t("שעות", "hours"))))
-                    .child(row().gap(px(6.)).items_center().child(div().w(px(56.)).child(self.mins_in.clone())).child(kit::small(t("דקות", "minutes")))),
-            )
+                    // Hours and minutes wrap together, never split across lines.
+                    .child(
+                        row()
+                            .gap(px(th::S_12))
+                            .items_center()
+                            .child(row().gap(px(6.)).items_center().child(div().w(px(52.)).child(self.hours_in.clone())).child(kit::small(t("שעות", "hours"))))
+                            .child(row().gap(px(6.)).items_center().child(div().w(px(52.)).child(self.mins_in.clone())).child(kit::small(t("דקות", "minutes")))),
+                    )
+                    .into_any_element(),
+            ))
             .child(kit::toggle_row(
                 "later",
                 t("התחל במועד מאוחר יותר", "Start at a later time"),
@@ -298,12 +328,12 @@ impl Home {
         kit::card()
             .w(px(260.))
             .flex_none()
-            .child(kit::strong(t("נעילת חירום", "Emergency lockdown")))
+            .child(row().child(div().text_size(px(th::FS_16)).font_weight(FontWeight::SEMIBOLD).child(t("נעילת חירום", "Emergency lockdown"))))
             .child(kit::para(t(
                 "סוגר מייד את כל הגישה ל-RDP, כולל כתובות מורשות-תמיד, ומבטל משימות מתוזמנות.",
                 "Immediately closes all RDP access, including always-on addresses, and cancels scheduled tasks.",
             )))
-            .child(kit::button("lockdown", t("נעל עכשיו", "Lock down now"), Variant::Danger).on_click(cx.listener(|_, _, _, cx| {
+            .child(kit::danger_outline("lockdown", t("נעל עכשיו", "Lock down now")).on_click(cx.listener(|_, _, _, cx| {
                 confirm(
                     cx,
                     t("נעילת חירום?", "Emergency lockdown?"),
@@ -324,10 +354,10 @@ impl Render for Home {
         let Some(st) = status else {
             return kit::page("home", t("גישת RDP", "RDP access"), None, kit::empty(status_error.unwrap_or_else(|| t("טוען…", "Loading…"))));
         };
-        let meta = row()
-            .gap(px(th::S_8))
-            .child(kit::badge(t(format!("פורט {}", st.rdp.port), format!("Port {}", st.rdp.port)), Tone::Neutral))
-            .child(kit::badge(t(format!("ברירת מחדל: {}", scope_name(st.default_scope)), format!("Default: {}", scope_name(st.default_scope))), Tone::Neutral));
+        let meta = kit::small(t(
+            format!("פורט {} · ברירת מחדל: {}", st.rdp.port, scope_name(st.default_scope)),
+            format!("Port {} · Default: {}", st.rdp.port, scope_name(st.default_scope)),
+        ));
         let main: gpui::AnyElement = match active_window(&st) {
             Some(w) => self.window_card(w, cx).into_any_element(),
             None => self.open_form(cx).into_any_element(),

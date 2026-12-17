@@ -116,14 +116,14 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
             .bg(th::signal())
             .text_color(th::on_signal())
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.opacity(0.9))
-            .active(|s| s.opacity(0.75)),
+            .hover(|s| s.bg(th::step(th::signal(), 0.06)))
+            .active(|s| s.bg(th::step(th::signal(), -0.05))),
         Variant::Danger => base
             .bg(th::danger())
             .text_color(th::on_signal())
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.opacity(0.9))
-            .active(|s| s.opacity(0.75)),
+            .hover(|s| s.bg(th::step(th::danger(), 0.06)))
+            .active(|s| s.bg(th::step(th::danger(), -0.05))),
         Variant::Standard => base
             .border_1()
             .border_color(th::line_strong())
@@ -138,6 +138,28 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
             .text_color(th::muted())
             .hover(|s| s.bg(th::wash_strong())),
     }
+}
+
+/// Destructive action that is available at rest but must not be the loudest thing on screen:
+/// danger-colored outline, filling with a danger wash on hover.
+pub fn danger_outline(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(th::S_16))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(th::R_8))
+        .text_size(px(th::FS_14))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .border_1()
+        .border_color(th::tint(th::danger(), 0.5))
+        .text_color(th::danger())
+        .hover(|s| s.bg(th::tint(th::danger(), 0.10)).border_color(th::danger()))
+        .active(|s| s.bg(th::tint(th::danger(), 0.18)))
+        .child(label)
 }
 
 /// Switch. The caller adds `.on_click(...)` to flip the value.
@@ -251,43 +273,62 @@ pub fn lamp(label: SharedString, value: Option<bool>, dim: bool) -> Div {
         (None, _) => (Tone::Warn, t("מעורב", "Mixed")),
     };
     let on = value == Some(true) && !dim;
+    // Off is a hollow ring, on/mixed a filled dot: the state survives a grayscale screenshot.
+    let dot = div().size(px(8.)).flex_none().rounded_full();
+    let dot = if tone == Tone::Neutral { dot.border_1().border_color(th::subtle()) } else { dot.bg(tone_color(tone)) };
+    // A flat cell: `status_strip` draws the frame and the dividers.
     div()
         .flex_1()
-        .min_w(px(104.))
-        .p(px(th::S_12))
-        .rounded(px(th::R_8))
-        .border_1()
-        .border_color(if on { th::signal_wash() } else { th::line() })
-        .bg(if on { th::signal_wash() } else { th::wash() })
-        .when(dim, |d| d.opacity(0.55))
+        .min_w(px(0.))
+        .px(px(th::S_16))
+        .py(px(th::S_12))
+        .when(dim, |d| d.opacity(0.5))
         .flex()
         .flex_col()
-        .gap(px(th::S_8))
+        .gap(px(6.))
         .child(row().child(small(label)))
         .child(
             row()
                 .items_center()
-                .gap(px(6.))
-                .child(div().size(px(8.)).rounded_full().bg(if tone == Tone::Neutral { th::line_strong() } else { tone_color(tone) }))
-                .child(strong(text)),
+                .gap(px(th::S_8))
+                .child(dot)
+                .child(div().text_size(px(th::FS_14)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(if on { th::ink() } else { th::muted() }).child(text)),
         )
+}
+
+/// One framed strip of `lamp`s with hairline dividers between them (mirrors in RTL).
+pub fn status_strip(lamps: Vec<Div>) -> Div {
+    let n = lamps.len();
+    row()
+        .rounded(px(th::R_12))
+        .bg(th::surface())
+        .border_1()
+        .border_color(th::line())
+        .overflow_hidden()
+        .children(lamps.into_iter().enumerate().map(move |(i, l)| {
+            // Divider on the end side of every cell but the last (left in RTL, right in LTR).
+            let l = if i + 1 < n { l.border_color(th::line()) } else { l };
+            match (i + 1 < n, is_rtl()) {
+                (true, true) => l.border_l_1(),
+                (true, false) => l.border_r_1(),
+                _ => l,
+            }
+        }))
 }
 
 /// Inline message strip.
 pub fn banner(tone: Tone, title: SharedString, body: Option<SharedString>) -> Div {
     let c = tone_color(tone);
-    let mut bg = c;
-    bg.a = 0.10;
-    let mut border = c;
-    border.a = 0.35;
+    // Tinted wash + hairline; the tone dot sits on the title's line (no thick side stripe).
     row()
         .gap(px(th::S_12))
-        .p(px(th::S_12))
+        .px(px(th::S_16))
+        .py(px(th::S_12))
         .rounded(px(th::R_8))
-        .bg(bg)
+        .bg(th::tint(c, 0.10))
         .border_1()
-        .border_color(border)
-        .child(div().w(px(4.)).rounded_full().bg(c))
+        .border_color(th::tint(c, 0.30))
+        .child(div().h(px(20.)).flex().items_center().child(div().size(px(8.)).rounded_full().bg(c)))
         .child(col().flex_1().gap(px(2.)).child(strong(title)).children(body.map(para)))
 }
 
@@ -356,7 +397,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
                 .text_size(px(th::FS_14))
                 .cursor_pointer()
                 .text_color(if active { th::ink() } else { th::muted() })
-                .when(active, |d| d.bg(th::wash_strong()))
+                .when(active, |d| d.bg(th::wash_strong()).font_weight(FontWeight::SEMIBOLD))
                 .hover(|s| s.bg(th::wash()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.update(cx, |s, cx| {
@@ -370,29 +411,31 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
         }))
         .child(div().flex_1())
         .child(
-            row()
+            // Footer: service health, then the theme switch as a real two-state control.
+            col()
                 .w_full()
-                .items_center()
-                .gap(px(th::S_8))
-                .px(px(th::S_12))
-                .child(div().size(px(8.)).rounded_full().bg(if running { th::ok() } else { th::danger() }))
-                .child(small(if running { t("השירות פועל", "Service running") } else { t("השירות לא פועל", "Service not running") })),
-        )
-        .child(
-            row()
-                .id("theme-toggle")
-                .w_full()
-                .h(px(30.))
-                .px(px(th::S_12))
-                .items_center()
-                .rounded(px(th::R_8))
-                .cursor_pointer()
-                .hover(|s| s.bg(th::wash()))
-                .on_click(|_, window, _| {
-                    th::set_dark(!th::is_dark());
+                .gap(px(th::S_12))
+                .pt(px(th::S_12))
+                .px(px(th::S_4))
+                .border_t_1()
+                .border_color(th::line())
+                .child(
+                    row()
+                        .items_center()
+                        .gap(px(th::S_8))
+                        .px(px(th::S_8))
+                        .child(div().size(px(8.)).rounded_full().bg(if running { th::ok() } else { th::danger() }))
+                        .child(
+                            div()
+                                .text_size(px(th::FS_12))
+                                .text_color(th::muted())
+                                .child(if running { t("השירות פועל", "Service running") } else { t("השירות לא פועל", "Service not running") }),
+                        ),
+                )
+                .child(segmented("theme", vec![t("בהיר", "Light"), t("כהה", "Dark")], th::is_dark() as usize, |i, window, _| {
+                    th::set_dark(i == 1);
                     window.refresh();
-                })
-                .child(small(if th::is_dark() { t("מצב בהיר", "Light mode") } else { t("מצב כהה", "Dark mode") })),
+                })),
         )
 }
 
