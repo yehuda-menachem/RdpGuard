@@ -70,6 +70,8 @@ pub enum ToastKind {
 }
 
 pub struct Toast {
+    /// Unique per toast, so its enter/exit animation starts fresh.
+    pub id: u64,
     pub text: SharedString,
     pub kind: ToastKind,
     pub until: Instant,
@@ -105,7 +107,9 @@ pub struct Store {
 
 impl Store {
     pub fn toast(&mut self, text: impl Into<SharedString>, kind: ToastKind, cx: &mut Context<Self>) {
-        self.toasts.push(Toast { text: text.into(), kind, until: Instant::now() + Duration::from_secs(4) });
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.toasts.push(Toast { id, text: text.into(), kind, until: Instant::now() + kit::TOAST_LIFETIME });
         cx.notify();
     }
 }
@@ -404,8 +408,11 @@ impl Render for Root {
                     )),
                 )
                 .child(
-                    kit::button("svc-update", label, kit::Variant::Primary)
-                        .on_click(|_, _, cx| update_service(cx)),
+                    kit::row()
+                        .items_center()
+                        .gap(px(theme::S_8))
+                        .children(s.updating.then(|| kit::busy_dot("svc-update-busy", theme::signal())))
+                        .child(kit::button("svc-update", label, kit::Variant::Primary).on_click(|_, _, cx| update_service(cx))),
                 ),
             )
         });
@@ -435,7 +442,13 @@ impl Render for Root {
                             .flex_col()
                             .children(legacy_bar)
                             .children(update_bar)
-                            .child(div().flex_1().min_h(px(0.)).child(body)),
+                            // A new page (or the gate) eases in, so the switch reads as a switch.
+                            .child(kit::enter(
+                                SharedString::from(format!("page-{page:?}-{running}")),
+                                div().flex_1().min_h(px(0.)).child(body),
+                                180,
+                                6.,
+                            )),
                     ),
             )
             .children(toasts)

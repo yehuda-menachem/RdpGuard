@@ -4,9 +4,44 @@
 use super::{Page, Store, ToastKind, is_rtl, nav_items, store, t, theme as th};
 use gpui::Context;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*,
-    px,
+    Animation, AnimationElement, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString,
+    Stateful, Window, div, ease_out_quint, prelude::*, pulsating_between, px,
 };
+use std::time::Duration;
+
+// ---------------------------------------------------------------- motion
+//
+// Short and purposeful only: things that appear (pages, toasts, dialogs) ease in so the eye
+// catches what changed, and the one live thing (an open access window) breathes. No motion on
+// hover: GPUI has no style transitions, so hover stays an instant color step.
+
+/// How long a toast stays; its fade-out is timed against this.
+pub const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+
+/// Fade in and rise `rise` px over `ms` on mount. Changing `id` replays it (a new page, a new dialog).
+pub fn enter<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, el: E, ms: u64, rise: f32) -> AnimationElement<E> {
+    el.with_animation(id, Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()), move |el, d| {
+        el.opacity(d).relative().top(px(rise * (1. - d)))
+    })
+}
+
+/// Slow breathing opacity for a live indicator.
+pub fn breathe<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, el: E) -> AnimationElement<E> {
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(2400)).repeat().with_easing(pulsating_between(0.35, 1.0)),
+        |el, a| el.opacity(a),
+    )
+}
+
+/// A small pulsing dot for "working…" states.
+pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> {
+    div().size(px(6.)).flex_none().rounded_full().bg(color).with_animation(
+        id,
+        Animation::new(Duration::from_millis(900)).repeat().with_easing(pulsating_between(0.2, 1.0)),
+        |el, a| el.opacity(a),
+    )
+}
 
 // ---------------------------------------------------------------- layout
 
@@ -462,6 +497,7 @@ pub(super) fn toasts(s: &Store) -> Option<Div> {
     // Bottom corner on the content side (left in RTL, right in LTR).
     let stack = if is_rtl() { stack.left(px(th::S_24)) } else { stack.right(px(th::S_24)) };
     Some(stack.children(s.toasts.iter().map(|toast| {
+        let life = TOAST_LIFETIME.as_secs_f32() * 1000.;
         let tone = match toast.kind {
             ToastKind::Info => Tone::Neutral,
             ToastKind::Ok => Tone::Ok,
@@ -480,23 +516,37 @@ pub(super) fn toasts(s: &Store) -> Option<Div> {
             .shadow_lg()
             .child(div().size(px(8.)).flex_none().rounded_full().bg(tone_color(tone)))
             .child(para(toast.text.clone()).text_color(th::ink()))
+            // One animation over the toast's whole life: 180 ms in (fade + rise), hold, 260 ms out.
+            .with_animation(("toast", toast.id), Animation::new(TOAST_LIFETIME), move |el, d| {
+                let ms = d * life;
+                let fade_in = (ms / 180.).min(1.);
+                let a = fade_in.min(((life - ms) / 260.).max(0.));
+                let rise = 1. - ease_out_quint()(fade_in);
+                el.opacity(a).relative().top(px(10. * rise))
+            })
     })))
 }
 
 pub(super) fn dialog(s: &Store) -> Option<Div> {
     let d = s.dialog.as_ref()?;
     let ok_variant = if d.danger { Variant::Danger } else { Variant::Primary };
-    let mut veil = th::veil();
-    veil.a = 0.45;
+    let veil = th::veil();
     Some(
         div()
             .absolute()
             .inset_0()
-            .bg(veil)
+            .bg(gpui::transparent_black())
             .flex()
             .items_center()
             .justify_center()
-            .child(
+            // The veil fades in under the card; the card fades and rises a little.
+            .child(div().absolute().inset_0().bg(veil).with_animation(
+                "dlg-veil",
+                Animation::new(Duration::from_millis(160)),
+                |el, d| el.opacity(d * 0.45),
+            ))
+            .child(enter(
+                "dlg-card",
                 div()
                     .id("dialog")
                     .w(px(440.))
@@ -533,6 +583,8 @@ pub(super) fn dialog(s: &Store) -> Option<Div> {
                                 })
                             })),
                     ),
-            ),
+                180,
+                8.,
+            )),
     )
 }

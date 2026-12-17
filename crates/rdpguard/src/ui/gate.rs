@@ -69,9 +69,15 @@ impl Render for Gate {
                     d.child(kit::banner(Tone::Warn, t("מצב השירות", "Service state"), Some(format!("{status:?}").into())))
                 })
                 .child(
-                    kit::button("gate-go", label, Variant::Primary)
-                        .when(self.busy, |b| b.opacity(0.6))
-                        .on_click(cx.listener(move |this, _, _, cx| this.run(!installed, cx))),
+                    kit::row()
+                        .items_center()
+                        .gap(px(th::S_8))
+                        .child(
+                            kit::button("gate-go", label, Variant::Primary)
+                                .when(self.busy, |b| b.opacity(0.6))
+                                .on_click(cx.listener(move |this, _, _, cx| this.run(!installed, cx))),
+                        )
+                        .children(self.busy.then(|| kit::busy_dot("gate-busy", th::signal()))),
                 ),
         )
     }

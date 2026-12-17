@@ -5,7 +5,8 @@ use super::kit::{self, Tone, Variant, col, row};
 use super::text_input::TextInput;
 use super::{Store, ToastKind, act, confirm, is_rtl, store, t, theme as th, toast};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
-use gpui::{Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use std::time::Duration;
 use rdpguard_core::ipc::Request;
 use rdpguard_core::model::{RdpTask, Scope, Status, TaskState};
 
@@ -181,12 +182,9 @@ impl Home {
 
     fn window_card(&self, win: Win, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
-        // Share of the open window still left (None while scheduled): drives the bar under the clock.
-        let left = match &win {
-            Win::Open { from, until, .. } => {
-                let total = (*until - *from).num_seconds().max(1) as f32;
-                Some(((*until - now).num_seconds() as f32 / total).clamp(0., 1.))
-            }
+        // The open window's span (None while scheduled): drives the bar under the clock.
+        let span = match &win {
+            Win::Open { from, until, .. } => Some((*from, *until)),
             Win::Scheduled { .. } => None,
         };
         let (kicker, scope, target, then) = match &win {
@@ -232,6 +230,10 @@ impl Home {
             .items_center()
             .py(px(th::S_32))
             .gap(px(0.))
+            // While access is open, a breathing dot says "live" without moving any text.
+            .children(span.map(|_| {
+                div().pb(px(th::S_8)).child(kit::breathe("live-dot", div().size(px(8.)).rounded_full().bg(th::signal())))
+            }))
             .child(div().text_size(px(th::FS_20)).font_weight(FontWeight::SEMIBOLD).child(scope_name(scope)))
             .child(div().pt(px(th::S_4)).text_size(px(th::FS_14)).text_color(th::muted()).child(kicker))
             .child(
@@ -243,9 +245,18 @@ impl Home {
                     .text_color(th::signal())
                     .child(hms((target - now).num_seconds())),
             )
-            // Time left of the window, shrinking toward the end side.
-            .children(left.map(|f| {
-                let bar = div().h_full().rounded_full().bg(th::signal()).w(gpui::relative(f));
+            // Time left of the window, shrinking toward the end side. The width is recomputed from the
+            // clock on every frame (30 fps cap), so it glides instead of stepping once a second.
+            .children(span.map(|(from, until)| {
+                let total = (until - from).num_milliseconds().max(1) as f32;
+                let bar = div().h_full().rounded_full().bg(th::signal()).with_animation(
+                    "window-left",
+                    Animation::new(Duration::from_secs(1)).repeat().with_max_fps(30.),
+                    move |el, _| {
+                        let left = ((until - Utc::now()).num_milliseconds() as f32 / total).clamp(0., 1.);
+                        el.w(gpui::relative(left))
+                    },
+                );
                 let track = div().w(px(280.)).h(px(4.)).mt(px(th::S_12)).rounded_full().bg(th::wash_strong()).flex();
                 if is_rtl() { track.justify_end().child(bar) } else { track.child(bar) }
             }))
