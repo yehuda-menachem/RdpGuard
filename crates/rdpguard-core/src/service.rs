@@ -94,6 +94,9 @@ fn serve() {
         crate::warn!("Failed to harden data directory ACL: {e}");
     }
     crate::info!("Service starting (v{})", crate::VERSION);
+    for name in legacy_services() {
+        crate::warn!("Legacy service {name} is installed: it rewrites the same RDP firewall rules. Remove it from the RdpGuard UI.");
+    }
 
     let dispatch: telegram::Dispatch = Arc::new(handle);
     std::thread::spawn(pipe_server);
@@ -179,7 +182,16 @@ pub fn handle(req: Request) -> Response {
 static TASKS: Mutex<()> = Mutex::new(());
 
 fn handle_inner(req: Request) -> Result<Response> {
-    let _g = matches!(req, Request::Open { .. } | Request::SkipCountdown | Request::CancelTask { .. } | Request::Lockdown)
+    // Applying the default checks "no open window" first, so it must not interleave with Open.
+    let _g = matches!(
+        req,
+        Request::Open { .. }
+            | Request::SkipCountdown
+            | Request::CancelTask { .. }
+            | Request::Lockdown
+            | Request::ApplyDefaultNow
+            | Request::SetSettings(_)
+    )
         .then(|| TASKS.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(match req {
         Request::Status => Response::Status(status()),
@@ -220,10 +232,10 @@ fn handle_inner(req: Request) -> Result<Response> {
             Response::Ok
         }
         Request::GetSettings => Response::Settings(store::settings()),
-        Request::SetSettings(s) => {
-            set_settings(s)?;
-            Response::Ok
-        }
+        Request::SetSettings(s) => match set_settings(s)? {
+            Some(outcome) => Response::ApplyDefault(outcome),
+            None => Response::Ok,
+        },
         Request::Diagnostics => Response::Diagnostics(diagnostics()),
         Request::Sessions => Response::Sessions(sessions::list()?),
         Request::Kick { id, logoff } => {
@@ -337,7 +349,9 @@ fn reapply() {
     }
 }
 
-fn set_settings(mut s: Settings) -> Result<()> {
+/// Save settings. A changed default scope is applied at once (with the usual lockdown / open-window
+/// deferrals), as in RdpWatcher: saving "Closed" must not leave RDP open until the next window.
+fn set_settings(mut s: Settings) -> Result<Option<ApplyDefaultOutcome>> {
     s.local_network_range = s.local_network_range.trim().to_string();
     if !validate::is_valid_local_range(&s.local_network_range) {
         bail!("Invalid local network range: {}", s.local_network_range);
@@ -355,7 +369,12 @@ fn set_settings(mut s: Settings) -> Result<()> {
             crate::warn!("Could not enable logon-failure auditing: {e:#}");
         }
     }
-    Ok(())
+    if old.default_state != s.default_state {
+        let outcome = apply_default_now()?;
+        crate::info!("Default scope changed to {:?}: {outcome:?}", s.default_state);
+        return Ok(Some(outcome));
+    }
+    Ok(None)
 }
 
 fn diagnostics() -> Diagnostics {
@@ -401,7 +420,7 @@ fn ban(ip: &str, reason: &str, failures: u32, minutes: Option<u32>) -> Result<()
         bail!("{ip} is local or in a trusted list; not banning it.");
     }
     let _g = BANS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut bans = store::bans();
+    let mut bans = store::bans_checked()?;
     bans.retain(|b| b.ip != ip);
     let now = Utc::now();
     let until = minutes.filter(|m| *m > 0).map(|m| now + CDuration::minutes(m.into()));
@@ -417,7 +436,7 @@ fn ban(ip: &str, reason: &str, failures: u32, minutes: Option<u32>) -> Result<()
 
 fn unban(ip: &str) -> Result<()> {
     let _g = BANS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut bans = store::bans();
+    let mut bans = store::bans_checked()?;
     let before = bans.len();
     bans.retain(|b| b.ip != ip.trim());
     if bans.len() == before {
@@ -432,7 +451,7 @@ fn unban(ip: &str) -> Result<()> {
 /// Drop expired bans; sync the block rule when anything changed (or `force`).
 fn expire_bans(force: bool) -> Result<()> {
     let _g = BANS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut bans = store::bans();
+    let mut bans = store::bans_checked()?;
     let now = Utc::now();
     let before = bans.len();
     bans.retain(|b| b.until.is_none_or(|u| u > now));
@@ -720,7 +739,15 @@ pub fn install() -> Result<()> {
     let me = std::env::current_exe()?;
     if me != exe {
         std::fs::create_dir_all(crate::paths::service_dir())?;
-        std::fs::copy(&me, &exe).with_context(|| format!("copying the service binary to {}", exe.display()))?;
+        // The SCM reports Stopped a moment before the process lets go of its exe: retry briefly.
+        let mut attempt = 0;
+        while let Err(e) = std::fs::copy(&me, &exe) {
+            attempt += 1;
+            if attempt >= 10 {
+                return Err(anyhow::Error::new(e).context(format!("copying the service binary to {}", exe.display())));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
     let service = match existing {
         Some(s) => {
@@ -745,6 +772,57 @@ pub fn install() -> Result<()> {
     wait_for(&service, ServiceState::Running)?;
     crate::info!("Service installed and started");
     Ok(())
+}
+
+/// Services of RdpGuard's predecessors (RdpWatcher, RdpScopeToggler). Either one running next to
+/// RdpGuard rewrites the same RDP firewall rules on its own schedule. Exact names only: other
+/// RDP-related services (TermService, UmRdpService, third-party tools) are never matched.
+const LEGACY_SERVICES: &[&str] = &["RdpWatcherService", "RdpScopeService"];
+
+/// The legacy services that are installed on this machine.
+pub fn legacy_services() -> Vec<String> {
+    let Ok(mgr) = manager(ServiceManagerAccess::CONNECT) else { return vec![] };
+    LEGACY_SERVICES
+        .iter()
+        .filter(|n| mgr.open_service(n, ServiceAccess::QUERY_STATUS).is_ok())
+        .map(|n| n.to_string())
+        .collect()
+}
+
+/// Stop and delete one legacy service. Refuses any name not in `LEGACY_SERVICES`.
+pub fn remove_legacy(name: &str) -> Result<()> {
+    if !LEGACY_SERVICES.contains(&name) {
+        bail!("{name} is not a legacy RdpWatcher service; not removing it.");
+    }
+    let mgr = manager(ServiceManagerAccess::CONNECT)?;
+    let s = mgr.open_service(name, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)?;
+    if s.query_status()?.current_state != ServiceState::Stopped {
+        s.stop()?;
+        // Deleting a running service only marks it delete-pending until reboot.
+        wait_for(&s, ServiceState::Stopped)?;
+    }
+    s.delete()?;
+    crate::warn!("Removed legacy service {name}");
+    // Its last firewall write may not match ours: put our current scope back.
+    if let Err(e) = firewall::reapply_current() {
+        crate::warn!("Re-applying the scope after removing {name} failed: {e:#}");
+    }
+    Ok(())
+}
+
+/// True when an installed service binary exists and differs byte-for-byte from this exe, i.e. the
+/// service still runs an older (or other) build after `rdpguard.exe` was replaced.
+// ponytail: compares whole files (~13 MB, once per UI start / after an update); a hash if this runs often.
+pub fn binary_outdated() -> bool {
+    let exe = crate::paths::service_exe();
+    let Ok(me) = std::env::current_exe() else { return false };
+    if me == exe || !exe.exists() {
+        return false;
+    }
+    match (std::fs::read(&me), std::fs::read(&exe)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
+    }
 }
 
 /// Stop and delete the service and remove the brute-force block rule. User data is kept.

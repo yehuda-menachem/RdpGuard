@@ -258,6 +258,8 @@ impl SettingsPage {
             }
         };
         let was_remote = self.base.as_ref().is_some_and(|b| b.default_state == Scope::RemoteSystems);
+        // Saving a changed default applies it too (the service does that), so it gets the same warnings.
+        let applies = apply || self.base.as_ref().is_some_and(|b| b.default_state != s.default_state);
         let rdp = self.store.read(cx).status.as_ref().map(|st| st.rdp.clone()).unwrap_or_default();
         let warning = if s.default_state == Scope::RemoteSystems && !was_remote {
             Some((
@@ -267,7 +269,7 @@ impl SettingsPage {
                     "You chose \"All addresses\" as the default state: RDP is opened to the whole internet, and every temporary window reverts to fully open instead of closing. A restrictive state is recommended. Continue anyway?",
                 ),
             ))
-        } else if apply && s.default_state == Scope::CloseRdp && !rdp.has_always_on {
+        } else if applies && s.default_state == Scope::CloseRdp && !rdp.has_always_on {
             Some((
                 t("סיכון נעילה עצמית", "Self-lockout risk"),
                 t(
@@ -275,7 +277,7 @@ impl SettingsPage {
                     "You set the default to \"Closed\" and the always-on list is empty. Applying it now leaves local access only, and you may lock yourself out of remote connections. Continue anyway?",
                 ),
             ))
-        } else if apply && s.default_state == Scope::WhiteList && !rdp.has_whitelist {
+        } else if applies && s.default_state == Scope::WhiteList && !rdp.has_whitelist {
             Some((
                 t("הרשימה הלבנה ריקה", "The whitelist is empty"),
                 t(
@@ -335,8 +337,8 @@ impl SettingsPage {
                 .justify_between()
                 .gap(px(th::S_16))
                 .child(hint(t(
-                    "המצב שהחומה חוזרת אליו בסוף כל חלון גישה. \"שמור והחל\" משנה את החומה כבר עכשיו.",
-                    "The state the firewall returns to after every access window. \"Save and apply\" changes the firewall right away.",
+                    "המצב שהחומה חוזרת אליו בסוף כל חלון גישה. מצב חדש מוחל מיד בשמירה (אלא אם חלון גישה פתוח או שיש נעילה).",
+                    "The state the firewall returns to after every access window. A new state is applied as soon as you save (unless an access window is open or lockdown is on).",
                 )))
                 .child(
                     kit::button("apply-default", t("שמור והחל עכשיו", "Save and apply now"), Variant::Standard)
@@ -596,10 +598,13 @@ impl SettingsPage {
 fn commit(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App) {
     let saved = s.clone();
     call(cx, Request::SetSettings(s), move |r, cx| {
-        if let Err(e) = r {
-            toast(cx, e, ToastKind::Error);
-            return;
-        }
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                toast(cx, e, ToastKind::Error);
+                return;
+            }
+        };
         let _ = this.update(cx, |p, cx| {
             p.base = Some(saved);
             cx.notify();
@@ -613,6 +618,10 @@ fn commit(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App
                 }
                 super::refresh(cx);
             });
+        } else if let Response::ApplyDefault(o) = r {
+            // The default changed, so the service already applied it.
+            toast(cx, outcome_text(o), ToastKind::Ok);
+            super::refresh(cx);
         } else {
             toast(cx, t("ההגדרות נשמרו.", "Settings saved."), ToastKind::Ok);
         }

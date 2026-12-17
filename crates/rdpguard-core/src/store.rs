@@ -17,10 +17,23 @@ fn guard() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Missing or corrupt file → default. A corrupt file is quarantined so it is not silently lost.
-fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else { return T::default() };
-    match serde_json::from_str(&text) {
+/// Missing or corrupt file → default (a corrupt file is quarantined so it is not silently lost).
+/// Any other read error (a file held open by antivirus or backup) is retried, then returned as an
+/// error, so a read-modify-write never saves over data it could not read.
+fn try_load<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    let mut attempt = 0;
+    let text = loop {
+        match std::fs::read_to_string(path) {
+            Ok(t) => break t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+            Err(e) if attempt >= 9 => return Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    Ok(match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
             let q = path.with_extension(format!("corrupt-{}", chrono::Local::now().format("%Y%m%d_%H%M%S")));
@@ -28,7 +41,16 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
             crate::warn!("{} was unreadable ({e}); moved to {}", path.display(), q.display());
             T::default()
         }
-    }
+    })
+}
+
+/// `try_load` for plain reads: an unreadable file reads as empty (logged). For the firewall that is
+/// fail-closed: an empty list narrows access, never widens it.
+fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    try_load(path).unwrap_or_else(|e| {
+        crate::error!("{e:#}; using an empty value for this read");
+        T::default()
+    })
 }
 
 fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -127,7 +149,7 @@ pub fn first_task() -> Option<RdpTask> {
 fn modify_tasks(f: impl FnOnce(&mut Vec<RdpTask>) -> bool) -> Result<bool> {
     let _g = guard();
     let path = crate::paths::tasks();
-    let mut tasks: Vec<RdpTask> = load(&path);
+    let mut tasks: Vec<RdpTask> = try_load(&path)?;
     let changed = f(&mut tasks);
     if changed {
         save(&path, &tasks)?;
@@ -194,6 +216,11 @@ pub fn bans() -> Vec<Ban> {
     let _g = guard();
     load(&crate::paths::bans())
 }
+/// `bans()` for read-modify-write: fails instead of returning an empty list on a read error.
+pub fn bans_checked() -> Result<Vec<Ban>> {
+    let _g = guard();
+    try_load(&crate::paths::bans())
+}
 pub fn set_bans(bans: &[Ban]) -> Result<()> {
     let _g = guard();
     save(&crate::paths::bans(), &bans)
@@ -201,6 +228,17 @@ pub fn set_bans(bans: &[Ban]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn try_load_missing_is_empty_but_read_errors_fail() {
+        let dir = std::env::temp_dir().join(format!("rdpguard-store-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing: Vec<Client> = try_load(&dir.join("nope.json")).expect("missing file reads as empty");
+        assert!(missing.is_empty());
+        // A directory cannot be read as a file: a real read error, which must not become "empty".
+        assert!(try_load::<Vec<Client>>(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
     use chrono::Utc;
 
@@ -210,7 +248,7 @@ mod tests {
         let close = RdpTask::new(Utc::now(), Scope::CloseRdp);
         let close_id = close.id.clone();
         open.next_task = Some(Box::new(close));
-        let mut list = vec![open];
+        let mut list = [open];
 
         assert!(find_mut(&mut list[0], &close_id).is_some());
         set_recursive(&mut list[0], TaskState::Canceled);

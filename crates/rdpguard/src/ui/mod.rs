@@ -95,6 +95,12 @@ pub struct Store {
     pub settings: Option<Settings>,
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
+    /// The installed service runs a different build than this exe (see `service::binary_outdated`).
+    pub service_outdated: bool,
+    /// An update of the service binary is in progress.
+    pub updating: bool,
+    /// Installed services of RdpGuard's predecessors (see `service::legacy_services`).
+    pub legacy: Vec<String>,
 }
 
 impl Store {
@@ -163,6 +169,93 @@ pub fn act(cx: &mut App, req: Request, ok_text: SharedString) {
         }
         refresh(cx);
     });
+}
+
+/// Off the UI thread: is the installed service binary this build, and is a legacy service installed?
+pub fn check_service_binary(cx: &mut App) {
+    if demo::enabled() {
+        return;
+    }
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let (outdated, legacy) = bg
+            .spawn(async { (rdpguard_core::service::binary_outdated(), rdpguard_core::service::legacy_services()) })
+            .await;
+        cx.update(|cx| store(cx).update(cx, |s, cx| {
+            s.service_outdated = outdated;
+            s.legacy = legacy;
+            cx.notify();
+        }));
+    })
+    .detach();
+}
+
+/// Ask, then stop and delete the legacy services.
+fn remove_legacy(cx: &mut App) {
+    let names = store(cx).read(cx).legacy.clone();
+    if names.is_empty() {
+        return;
+    }
+    let list = names.join(", ");
+    confirm(
+        cx,
+        t("להסיר את השירות הישן?", "Remove the old service?"),
+        t(
+            format!("השירות {list} ייעצר וימחק. הנתונים שלו ב-ProgramData יישארו. RdpGuard יחיל מחדש את מצב הגישה הנוכחי."),
+            format!("{list} is stopped and deleted. Its data in ProgramData is kept. RdpGuard then re-applies the current access state."),
+        ),
+        t("הסר", "Remove"),
+        true,
+        move |_, cx| {
+            let names = names.clone();
+            let bg = cx.background_executor().clone();
+            cx.spawn(async move |cx| {
+                let r = bg
+                    .spawn(async move {
+                        names.iter().try_for_each(|n| rdpguard_core::service::remove_legacy(n)).map_err(|e| format!("{e:#}"))
+                    })
+                    .await;
+                cx.update(|cx| {
+                    match r {
+                        Ok(()) => toast(cx, t("השירות הישן הוסר.", "The old service was removed."), ToastKind::Ok),
+                        Err(e) => toast(cx, e, ToastKind::Error),
+                    }
+                    check_service_binary(cx);
+                    refresh(cx);
+                });
+            })
+            .detach();
+        },
+    );
+}
+
+/// Reinstall the service from this exe (stop, copy, reconfigure, start), then re-check.
+fn update_service(cx: &mut App) {
+    let st = store(cx);
+    if st.read(cx).updating {
+        return;
+    }
+    st.update(cx, |s, cx| {
+        s.updating = true;
+        cx.notify();
+    });
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let r = bg.spawn(async { rdpguard_core::service::install().map_err(|e| format!("{e:#}")) }).await;
+        cx.update(|cx| {
+            store(cx).update(cx, |s, cx| {
+                s.updating = false;
+                cx.notify();
+            });
+            match r {
+                Ok(()) => toast(cx, t("השירות עודכן לגרסה הזו.", "The service was updated to this build."), ToastKind::Ok),
+                Err(e) => toast(cx, e, ToastKind::Error),
+            }
+            check_service_binary(cx);
+            refresh(cx);
+        });
+    })
+    .detach();
 }
 
 /// Re-read service state + Status now (the poll loop also does it every second).
@@ -283,6 +376,39 @@ impl Render for Root {
         let toasts = kit::toasts(s);
         let dialog = kit::dialog(s);
         let body: AnyView = if running { self.page_view(page) } else { self.gate.clone().into() };
+        let legacy_bar = (!s.legacy.is_empty()).then(|| {
+            div().p(px(theme::S_16)).pb(px(0.)).child(
+                kit::banner(
+                    kit::Tone::Bad,
+                    t(
+                        format!("שירות ישן מותקן: {}", s.legacy.join(", ")),
+                        format!("An old service is installed: {}", s.legacy.join(", ")),
+                    ),
+                    Some(t(
+                        "השירות של RdpWatcher משנה את אותם חוקי חומת אש של RDP ודורס את ההגדרות של RdpGuard. מומלץ להסיר אותו.",
+                        "The RdpWatcher service rewrites the same RDP firewall rules and overrides RdpGuard. Removing it is recommended.",
+                    )),
+                )
+                .child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx))),
+            )
+        });
+        let update_bar = (running && s.service_outdated).then(|| {
+            let label = if s.updating { t("מעדכן…", "Updating…") } else { t("עדכן את השירות", "Update the service") };
+            div().p(px(theme::S_16)).pb(px(0.)).child(
+                kit::banner(
+                    kit::Tone::Warn,
+                    t("השירות רץ בגרסה אחרת", "The service runs a different build"),
+                    Some(t(
+                        "קובץ השירות המותקן שונה מהתוכנה הזו. עדכן אותו כדי שהממשק והשירות יעבדו באותה גרסה. השירות ייעצר לכמה שניות.",
+                        "The installed service binary differs from this program. Update it so the UI and the service run the same build. The service stops for a few seconds.",
+                    )),
+                )
+                .child(
+                    kit::button("svc-update", label, kit::Variant::Primary)
+                        .on_click(|_, _, cx| update_service(cx)),
+                ),
+            )
+        });
         div()
             .size_full()
             .relative()
@@ -305,7 +431,11 @@ impl Render for Root {
                             .border_1()
                             .border_color(theme::line())
                             .overflow_hidden()
-                            .child(body),
+                            .flex()
+                            .flex_col()
+                            .children(legacy_bar)
+                            .children(update_bar)
+                            .child(div().flex_1().min_h(px(0.)).child(body)),
                     ),
             )
             .children(toasts)
@@ -335,6 +465,9 @@ pub fn run() {
             settings: None,
             toasts: Vec::new(),
             dialog: None,
+            service_outdated: false,
+            updating: false,
+            legacy: Vec::new(),
         });
         cx.set_global(StoreHandle(store));
         text_input::bind_keys(cx);
@@ -363,6 +496,7 @@ pub fn run() {
 
         tray::install(cx, window);
         load_settings(cx);
+        check_service_binary(cx);
 
         // Poll loop: service state + Status every second.
         cx.spawn(async move |cx| {
