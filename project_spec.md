@@ -9,7 +9,7 @@ A single `rdpguard.exe` with three roles:
 
 | Invocation | Role |
 |-------|---------|
-| `rdpguard.exe` | Tauri UI (WebView2), RTL Hebrew / English, tray icon |
+| `rdpguard.exe` | Native GPUI UI (100% Rust, GPU-rendered), RTL Hebrew / English, tray icon |
 | `rdpguard.exe --service` | Windows service (LocalSystem), run by the SCM |
 | `rdpguard.exe <command>` | CLI, for example `rdpguard open whitelist 30` |
 
@@ -22,7 +22,8 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 | Crate | Contents |
 |-------|-------|
 | `crates/rdpguard-core` | everything except the UI: `model`, `store` (JSON), `firewall` (COM), `service` (worker + pipe + install), `sessions` (WTS), `bruteforce` (Event Log 4625), `telegram`, `validate`, `ipc`, `log`, `paths` |
-| `crates/rdpguard` | `main.rs` (role dispatch), `gui.rs` (Tauri), `cli.rs`, `ui/` (HTML/CSS/JS without Node) |
+| `crates/rdpguard` | `main.rs` (role dispatch), `cli.rs`, `ui/` (GPUI: `mod.rs` store/IPC/tray, `kit.rs` components, `theme.rs` tokens, `text_input.rs`, one file per screen, `demo.rs` sample data) |
+| `third_party/` | patched copies of GPUI from the Arke project (Apache-2.0); see `third_party/README.md` |
 
 ## Core principles
 
@@ -32,6 +33,13 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 - **Restart safety:** the persisted state lives in `scope-state.json`. At startup an in-progress window is re-opened. On a controlled stop, RDP is narrowed to always-on without overwriting the persisted intent.
 - **Bans:** a separate block rule (`RdpGuard - Brute-force block`, all protocols). An empty list deletes the rule, because an empty block rule means "block everyone". Local IPs and IPs in the lists are never banned.
 - **Security:** the data folder ACL allows SYSTEM+Admins only. The pipe has the same ACL plus FIRST_PIPE_INSTANCE. In release builds the client checks that the pipe's PID belongs to the service. Telegram only accepts allowed chat ids, drops messages older than 5 minutes, requires `confirm` for `open all` and `lockdown`, and never writes the token to the log.
+
+## UI (GPUI)
+
+- **Design:** design language after Arke (palette, spacing, radii 4/8/12, Segoe UI Variable, Mica, orange accent). Our own code; no AGPL code is copied.
+- **RTL:** Arke's patched GPUI fixes glyph order. Our layout handles direction: `kit::row()` reverses in Hebrew, `t(he, en)` wraps Hebrew in RLE…PDF (an RTL base direction), and `TextInput` right-aligns and shifts indices.
+- **State:** a global `Store` entity (service, Status, Settings, toasts, dialog). Every pipe call runs on the background executor (`ui::call`), with polling every second.
+- **Development:** `RDPGUARD_NO_ELEVATE=1` at build time drops the admin requirement. `RDPGUARD_DEMO=1` runs against sample data. `RDPGUARD_PAGE=<page>` opens a given screen. `tools/screenshot.ps1` renders only the app window.
 
 ## Data — `%ProgramData%\RdpGuard`
 
@@ -45,8 +53,9 @@ cargo test -p rdpguard-core
 cargo build --release -p rdpguard     # → target\release\rdpguard.exe
 ```
 
-Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administrator (the manifest sets requireAdministrator).
+Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administrator: GPUI's manifest in `third_party/gpui-pre` sets requireAdministrator.
 
 ## Changelog
 
+- **1.1.0** (2026-12-17): the UI rewritten from Tauri/HTML to native GPUI, 100% Rust, with Arke's design.
 - **1.0.0** (2026-12-17): initial port. Parity with RdpWatcher v4 plus brute-force protection, a session monitor, a CLI and a Telegram bot. Intentional differences are listed in [PORTING.md](PORTING.md).

@@ -47,10 +47,10 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
-    /// Lay the line out right-to-left and right-align it (Hebrew UI).
-    rtl: bool,
     /// Horizontal offset of the painted line inside the box (right alignment).
     last_shift: Pixels,
+    /// Always left-to-right (lists of numbers, tokens), whatever the UI language.
+    force_ltr: bool,
 }
 
 /// RIGHT-TO-LEFT EMBEDDING / POP DIRECTIONAL FORMATTING: give the line an RTL base direction.
@@ -69,9 +69,18 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
-            rtl: crate::ui::is_rtl(),
             last_shift: px(0.),
+            force_ltr: false,
         }
+    }
+
+    /// Keep this input left-to-right even in Hebrew (e.g. "123, 456" or a bot token).
+    pub fn set_ltr(&mut self, ltr: bool) {
+        self.force_ltr = ltr;
+    }
+
+    fn is_rtl(&self) -> bool {
+        crate::ui::is_rtl() && !self.force_ltr
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -83,7 +92,8 @@ impl TextInput {
     }
 
     fn display_offset(&self) -> usize {
-        if self.rtl { RLE.len() } else { 0 }
+        // Follows the UI language live, so a language switch flips existing inputs too.
+        if self.is_rtl() { RLE.len() } else { 0 }
     }
 
     pub fn text(&self) -> &str {
@@ -556,12 +566,12 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), crate::ui::theme::subtle().into())
+            (input.placeholder.clone(), crate::ui::theme::subtle())
         } else {
             (content, style.color)
         };
         let off = input.display_offset();
-        let rtl = input.rtl;
+        let rtl = input.is_rtl();
         let display_text: SharedString =
             if rtl { format!("{RLE}{display_text}{PDF}").into() } else { display_text };
 

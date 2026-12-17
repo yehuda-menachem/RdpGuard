@@ -74,13 +74,15 @@ pub struct Toast {
     pub until: Instant,
 }
 
+type OnOk = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// A confirmation dialog. `on_ok` runs on the UI thread when the user confirms.
 pub struct Dialog {
     pub title: SharedString,
     pub body: SharedString,
     pub ok_label: SharedString,
     pub danger: bool,
-    pub on_ok: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_ok: OnOk,
 }
 
 pub struct Store {
@@ -277,6 +279,7 @@ impl Render for Root {
         div()
             .size_full()
             .relative()
+            .bg(theme::frame())
             .font_family(theme::UI_FONT)
             .text_color(theme::ink())
             .child(

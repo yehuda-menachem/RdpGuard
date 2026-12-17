@@ -29,6 +29,9 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
     let c = |a: &str, n: &str, o: bool| Client { address: a.into(), name: n.into(), is_open: o };
     let mut settings = Settings::default();
     settings.telegram.allowed_chat_ids = vec![123456789];
+    if std::env::var("RDPGUARD_DEMO_LANG").as_deref() == Ok("en") {
+        settings.language = "en".into();
+    }
     Mutex::new(Fake {
         task: Some(open),
         white: vec![c("84.229.10.4", "בית", false), c("31.154.2.77", "משרד", false)],

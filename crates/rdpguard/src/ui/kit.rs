@@ -77,7 +77,7 @@ pub fn card() -> Div {
 
 /// Card with a heading.
 pub fn section(title: SharedString) -> Div {
-    card().child(strong(title))
+    card().child(row().child(strong(title)))
 }
 
 /// Label above a control.
@@ -299,11 +299,11 @@ pub fn empty(text: SharedString) -> Div {
 // ---------------------------------------------------------------- table
 
 /// Simple table: header labels and rows of cells. `widths[i]` = flex weight of column i
-/// (0 = shrink to content). Columns mirror in RTL.
+/// (0 = a fixed 96 px column, the same in the header and every row). Columns mirror in RTL.
 pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
     let cell = |w: f32| {
         let d = div().min_w(px(0.)).px(px(th::S_8)).flex().items_center();
-        let d = if w > 0. { d.flex_grow(w).flex_shrink(1.).flex_basis(px(0.)) } else { d.flex_none() };
+        let d = if w > 0. { d.flex_grow(w).flex_shrink(1.).flex_basis(px(0.)) } else { d.flex_none().w(px(96.)) };
         if is_rtl() { d.justify_end() } else { d }
     };
     let weights: Vec<f32> = widths.to_vec();

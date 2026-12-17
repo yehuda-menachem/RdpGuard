@@ -87,6 +87,11 @@ fn alpha(v: u32, a: f32) -> Hsla {
 }
 
 // ---- surfaces ----
+/// Window frame (sidebar area) under the content. Dark: transparent so Mica shows through.
+/// Light: opaque, because Mica follows the *system* theme and may be dark under light content.
+pub fn frame() -> Hsla {
+    if is_dark() { gpui::transparent_black() } else { rgb(0xe8e8e8).into() }
+}
 pub fn ground() -> Hsla {
     rgb(p().ground).into()
 }
@@ -161,12 +166,17 @@ pub const R_12: f32 = 12.;
 pub const FS_12: f32 = 12.;
 pub const FS_14: f32 = 14.;
 pub const FS_20: f32 = 20.;
-pub const FS_28: f32 = 28.;
 pub const UI_FONT: &str = "Segoe UI Variable Text";
 pub const MONO_FONT: &str = "Cascadia Mono";
 
 /// Start in the Windows app theme (Settings → Personalization → Colors → app mode).
 pub fn follow_system() {
+    // RDPGUARD_THEME=light|dark overrides (dev screenshots).
+    match std::env::var("RDPGUARD_THEME").as_deref() {
+        Ok("light") => return set_dark(false),
+        Ok("dark") => return set_dark(true),
+        _ => {}
+    }
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::w;
     let mut light = 0u32;

@@ -14,7 +14,7 @@
 | `Validation/AddressValidation.cs` + `IsValidLocalRange` | `validate.rs` |
 | `Diagnostics/*` | `service.rs::diagnostics` + `sessions.rs` |
 | `Services/LoggerService.cs`, `LogReaderService.cs` | `log.rs` |
-| WPF Views/ViewModels | `crates/rdpguard/ui/*` + `gui.rs` |
+| WPF Views/ViewModels | `crates/rdpguard/src/ui/*` (GPUI) |
 
 ## Behavior preserved as-is (including quirks)
 

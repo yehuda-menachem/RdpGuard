@@ -70,7 +70,7 @@ fn exec(args: &[String]) -> Result<()> {
         [list @ ("whitelist" | "trusted"), rest @ ..] => edit_list(*list == "whitelist", rest)?,
         ["sessions"] => {
             if let Response::Sessions(list) = call_ok(&Request::Sessions)? {
-                println!("{:<4} {:<14} {:<22} {:<18} {}", "ID", "STATION", "USER", "CLIENT", "STATE");
+                println!("{:<4} {:<14} {:<22} {:<18} STATE", "ID", "STATION", "USER", "CLIENT");
                 for s in list {
                     let user = if s.domain.is_empty() { s.user } else { format!("{}\\{}", s.domain, s.user) };
                     println!("{:<4} {:<14} {:<22} {:<18} {}", s.id, s.win_station, user, s.client_address, s.state);
