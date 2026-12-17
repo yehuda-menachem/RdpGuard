@@ -175,7 +175,12 @@ pub fn handle(req: Request) -> Response {
     }
 }
 
+// Serializes task-mutating requests (pipe and Telegram may race) so check-then-add stays atomic.
+static TASKS: Mutex<()> = Mutex::new(());
+
 fn handle_inner(req: Request) -> Result<Response> {
+    let _g = matches!(req, Request::Open { .. } | Request::SkipCountdown | Request::CancelTask { .. } | Request::Lockdown)
+        .then(|| TASKS.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(match req {
         Request::Status => Response::Status(status()),
         Request::Open { scope, minutes, start } => {
@@ -447,7 +452,8 @@ fn sync_block_rule(bans: &[Ban]) -> Result<()> {
 }
 
 fn bruteforce_loop() {
-    let mut last_id = bruteforce::latest_record_id().unwrap_or(0);
+    // None until the "now" cursor is known: scanning from 0 would replay (and ban on) old history.
+    let mut cursor: Option<u64> = None;
     let mut tracker = bruteforce::Tracker::default();
     let mut last_err = String::new();
     let mut synced = false;
@@ -462,12 +468,24 @@ fn bruteforce_loop() {
             Err(e) => crate::warn!("Ban expiry/sync failed: {e:#}"),
         }
         let cfg = store::settings().brute_force;
-        if cfg.enabled {
-            match bruteforce::read_failed_logons_since(last_id) {
+        if cursor.is_none() || !cfg.enabled {
+            // While disabled, keep the cursor at "now" so enabling it later doesn't replay old events.
+            match bruteforce::latest_record_id() {
+                Ok(id) => cursor = Some(id),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if msg != last_err {
+                        crate::warn!("Reading the Security log: {msg}");
+                        last_err = msg;
+                    }
+                }
+            }
+        } else if let Some(last_id) = cursor.as_mut() {
+            match bruteforce::read_failed_logons_since(*last_id) {
                 Ok(events) => {
                     last_err.clear();
                     for ev in events {
-                        last_id = last_id.max(ev.record_id);
+                        *last_id = (*last_id).max(ev.record_id);
                         if is_protected(&ev.ip) || store::bans().iter().any(|b| b.ip == ev.ip) {
                             continue;
                         }
@@ -487,9 +505,6 @@ fn bruteforce_loop() {
                     }
                 }
             }
-        } else if let Ok(id) = bruteforce::latest_record_id() {
-            // While disabled, keep the cursor at "now" so enabling it later doesn't replay old events.
-            last_id = id;
         }
         nap(Duration::from_secs(10));
     }
