@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
 use windows::Win32::NetworkManagement::WindowsFirewall::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_DISPATCH};
 
@@ -123,18 +123,17 @@ pub fn compute_state(rules: &[RuleView], white: &[Client], always_on: &[Client],
 
 // ---------------------------------------------------------------- COM plumbing
 
+/// Joins this thread to the COM multithreaded apartment. Never uninitialized: an earlier RAII guard
+/// ran CoUninitialize while rule interfaces from the same call were still alive (bindings drop in
+/// reverse order), which crashed the service with an access violation. COM is torn down with the
+/// thread; repeated calls on one thread just return S_FALSE.
+// ponytail: one MTA join per thread, never undone; fine for our short-lived request threads.
 struct Com;
 impl Com {
     fn init() -> Result<Com> {
-        // SAFETY: plain COM init for this thread; balanced by CoUninitialize in Drop.
+        // SAFETY: plain COM init for this thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().context("CoInitializeEx")?;
         Ok(Com)
-    }
-}
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: paired with the successful CoInitializeEx in `init`.
-        unsafe { CoUninitialize() }
     }
 }
 
@@ -483,5 +482,20 @@ mod tests {
         let st = compute_state(&[rv("*")], &[], &[], LR);
         assert_eq!(st.open_for_whitelist, None, "empty list → not applicable");
         assert!(!st.has_whitelist);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// Reads the real firewall (read-only). Run: cargo test -p rdpguard-core live_read -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_read() {
+        // The exact public paths the service uses (read-only): these crashed before the COM fix.
+        for _ in 0..3 {
+            let (state, rules) = super::rules_info().expect("rules_info");
+            assert!(!rules.is_empty(), "no RDP rule matched");
+            println!("{state:?}\n{} rules", rules.len());
+        }
     }
 }
