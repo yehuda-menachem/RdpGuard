@@ -477,9 +477,12 @@
       lamp(t("lamp_local"), r.open_for_local),
       lamp(t("lamp_all"), r.open_for_all, false, true),
     );
+    // Native replaceChildren stringifies null ("null"), so pass only real nodes.
     $("home-port").replaceChildren(
-      h("span", { text: t("port", r.port ?? "?") }),
-      r.port_fallback ? h("span", { class: "warn-text", text: t("port_fallback", r.port ?? 3389) }) : null,
+      ...[
+        h("span", { text: t("port", r.port ?? "?") }),
+        r.port_fallback && h("span", { class: "warn-text", text: t("port_fallback", r.port ?? 3389) }),
+      ].filter(Boolean),
     );
 
     renderWindow();
@@ -1079,17 +1082,17 @@
       ? h("div", { class: "table-wrap" }, h("table", null,
           h("thead", null, h("tr", null, ...["col_rule", "col_enabled", "col_protocol", "col_ports", "col_remote", "col_group"].map((k) => h("th", { text: t(k) })))),
           h("tbody", null, rules.map((ru) => h("tr", null,
-            h("td", { text: ru.name }),
+            h("td", { class: "nowrap", text: ru.name }),
             h("td", null, tri(ru.enabled)),
             h("td", { text: ru.protocol }),
             h("td", { class: "mono", dir: "ltr", text: ru.local_ports }),
-            h("td", { class: "mono", dir: "ltr", text: ru.remote_addresses || "*" }),
-            h("td", { text: ru.grouping || "—" }))))))
+            h("td", { class: "mono wrap-any", dir: "ltr", text: ru.remote_addresses || "*" }),
+            h("td", { dir: "ltr", text: ru.grouping || "—" }))))))
       : h("div", { class: "empty", text: t("no_rules") });
 
     host.replaceChildren(
-      d.error ? banner("warn", "⚠", t("diag_error"), d.error) : null,
-      S.diagError ? banner("danger", "⚠", t("error"), S.diagError) : null,
+      ...[d.error && banner("warn", "⚠", t("diag_error"), d.error),
+        S.diagError && banner("danger", "⚠", t("error"), S.diagError)].filter(Boolean),
       h("div", { class: "grid2" },
         h("div", { class: "card" }, h("h2", { text: t("diag_summary") }), kv([
           [t("lamp_role"), tri(r.is_role_active)],

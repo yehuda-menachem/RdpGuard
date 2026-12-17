@@ -370,3 +370,7 @@ dialog.danger #modal-ok { background: var(--danger); border-color: var(--danger)
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Long comma-joined address lists must wrap instead of squeezing the other columns. */
+.nowrap { white-space: nowrap; }
+.wrap-any { word-break: break-all; min-width: 18ch; }
