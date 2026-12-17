@@ -1,0 +1,10 @@
+[package]
+name = "poc-gpui"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+gpui = { version = "=0.3.14", package = "gpui-pre" }
+gpui_platform = { version = "=0.3.14", package = "gpui-pre-platform" }
+unicode-segmentation = "1.14.0"

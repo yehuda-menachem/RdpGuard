@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rdpguard-core", "crates/rdpguard"]
+members = ["crates/rdpguard-core", "crates/rdpguard", "crates/poc-gpui"]
 
 [workspace.package]
 version = "1.0.0"
@@ -11,3 +11,8 @@ license = "MIT"
 lto = true
 codegen-units = 1
 strip = true
+
+# GPUI with RTL text fixes (Apache-2.0 copies from the Arke project, see third_party/README.md).
+[patch.crates-io]
+gpui-pre = { path = "third_party/gpui-pre" }
+gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
