@@ -57,6 +57,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.0 design: lists, sessions, bans** (2026-12-17): IP inputs stay LTR in Hebrew; lists show the reason for each bad row inline (invalid, duplicate, name with no address), Save is active only when there are changes, Add focuses the new row and long values are clipped. Bans: a manual-ban form with inline validation and a confirmation (the ban is permanent), plus a separate table with a count. Sessions: Log off is no longer a red button on every row, and the user and domain are split. Every empty state explains what will appear there.
 - **1.1.0 fix** (2026-12-17): the service crashed at startup (access violation): COM was closed before the firewall rule objects were released. COM is now not closed per call.
 - **1.1.0** (2026-12-17): the UI rewritten from Tauri/HTML to native GPUI, 100% Rust, with Arke's design.
 - **1.0.0** (2026-12-17): initial port. Parity with RdpWatcher v4 plus brute-force protection, a session monitor, a CLI and a Telegram bot. Intentional differences are listed in [PORTING.md](PORTING.md).

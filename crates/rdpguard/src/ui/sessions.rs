@@ -120,18 +120,19 @@ impl Sessions {
     }
 
     fn row_cells(s: &SessionInfo, i: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let dash = || SharedString::from("—");
-        let text = |v: &str| if v.is_empty() { dash() } else { SharedString::from(v.to_string()) };
+        let dash = || div().text_color(th::subtle()).child("—").into_any_element();
         let (state_label, tone) = match s.state.as_str() {
             "Active" => (t("פעיל", "Active"), Tone::Ok),
             "Disconnected" => (t("מנותק", "Disconnected"), Tone::Warn),
             "Connected" => (t("מחובר", "Connected"), Tone::Neutral),
             other => (SharedString::from(other.to_string()), Tone::Neutral),
         };
-        let compact = |b: gpui::Stateful<gpui::Div>| b.h(px(26.)).px(px(th::S_8)).text_size(px(th::FS_12));
+        let compact = |b: gpui::Stateful<gpui::Div>| b.h(px(26.)).px(px(th::S_12)).text_size(px(th::FS_12));
         let weak = cx.weak_entity();
         let weak2 = weak.clone();
         let (s1, s2) = (s.clone(), s.clone());
+        // Both outlined: the dialog carries the danger fill, so a row of red buttons does not shout
+        // over the data. Log off keeps the danger color in its label.
         let actions = row()
             .gap(px(th::S_4))
             .child(
@@ -139,16 +140,25 @@ impl Sessions {
                     .on_click(move |_, _, cx| Self::kick(weak.clone(), &s1, false, cx)),
             )
             .child(
-                compact(kit::button(("logoff", i), t("הוצא מהמערכת", "Log off"), Variant::Danger))
+                compact(kit::button(("logoff", i), t("הוצא מהמערכת", "Log off"), Variant::Standard))
+                    .text_color(th::danger())
                     .on_click(move |_, _, cx| Self::kick(weak2.clone(), &s2, true, cx)),
             );
+        // User name in ink, its domain quieter underneath: the name is what you scan for.
+        let user = if s.user.is_empty() {
+            dash()
+        } else {
+            let c = kit::col().w_full().min_w(px(0.)).child(wrap(s.user.clone().into()));
+            c.when(!s.domain.is_empty(), |c| c.child(kit::small(s.domain.clone()))).into_any_element()
+        };
+        let mono = |v: &str| if v.is_empty() { dash() } else { kit::mono(v.to_string()).text_size(px(th::FS_14)).into_any_element() };
         vec![
-            kit::mono(s.id.to_string()).into_any_element(),
-            wrap(who(s).map(SharedString::from).unwrap_or_else(dash)).into_any_element(),
-            wrap(text(&s.client_name)).into_any_element(),
-            kit::mono(text(&s.client_address)).into_any_element(),
+            kit::mono(s.id.to_string()).text_color(th::muted()).into_any_element(),
+            user,
+            if s.client_name.is_empty() { dash() } else { wrap(s.client_name.clone().into()).into_any_element() },
+            mono(&s.client_address),
             kit::badge(state_label, tone).into_any_element(),
-            kit::mono(text(&s.win_station)).into_any_element(),
+            if s.win_station.is_empty() { dash() } else { wrap(s.win_station.clone().into()).text_color(th::muted()).into_any_element() },
             actions.into_any_element(),
         ]
     }
@@ -176,25 +186,43 @@ fn visible(s: &SessionInfo) -> bool {
 
 impl Render for Sessions {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let subtitle = kit::small(t("מתרענן כל 3 שניות", "Refreshes every 3 seconds"));
         let list: Vec<SessionInfo> = self.list.iter().flatten().filter(|s| visible(s)).cloned().collect();
+        let subtitle = kit::small(if self.list.is_some() {
+            match list.len() {
+                1 => t("סשן אחד · מתרענן כל 3 שניות", "1 session · refreshes every 3 seconds"),
+                n => t(format!("{n} סשנים · מתרענן כל 3 שניות"), format!("{n} sessions · refreshes every 3 seconds")),
+            }
+        } else {
+            t("מתרענן כל 3 שניות", "Refreshes every 3 seconds")
+        });
         let content: AnyElement = if self.list.is_none() && self.error.is_none() {
             kit::empty(t("טוען…", "Loading…")).into_any_element()
         } else if list.is_empty() {
-            kit::empty(t("אין סשנים להצגה.", "No sessions to show.")).into_any_element()
+            div()
+                .py(px(th::S_20))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(th::S_4))
+                .child(kit::strong(t("אין משתמשים מחוברים", "Nobody is signed in")))
+                .child(kit::small(t(
+                    "כל כניסה למחשב, מקומית או ב-RDP, תופיע כאן.",
+                    "Every sign-in to this machine, local or over RDP, shows up here.",
+                )))
+                .into_any_element()
         } else {
             let rows = list.iter().enumerate().map(|(i, s)| Self::row_cells(s, i, cx)).collect();
             kit::table(
                 vec![
                     t("מזהה", "ID"),
                     t("משתמש", "User"),
-                    t("שם הלקוח", "Client name"),
+                    t("מחשב הלקוח", "Client"),
                     t("כתובת הלקוח", "Client address"),
                     t("מצב", "State"),
                     t("תחנה", "Station"),
                     SharedString::default(),
                 ],
-                &[0.5, 1.3, 1.1, 1.3, 0.9, 1.0, 2.0],
+                &[0.45, 1.3, 1.1, 1.3, 0.9, 1.0, 1.9],
                 rows,
             )
             .into_any_element()
