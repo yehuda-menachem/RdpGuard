@@ -5,7 +5,7 @@ use super::home::scope_name;
 use super::kit::{self, Variant, col, row};
 use super::text_input::TextInput;
 use super::{Store, ToastKind, call, confirm, is_rtl, store, t, theme as th, toast};
-use gpui::{App, Context, Div, Entity, FontWeight, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::{ApplyDefaultOutcome, Scope, Settings};
 use rdpguard_core::validate::is_valid_local_range;
@@ -92,6 +92,22 @@ fn parse_chats(text: &str) -> Result<Vec<i64>, SharedString> {
         }
     }
     Ok(out)
+}
+
+/// Telegram tokens look like `123456789:AA…`: the bot id, a colon and a ~35-character secret.
+/// A soft check: it warns inline but never blocks saving.
+fn token_warning(token: &str) -> Option<SharedString> {
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let ok = token.split_once(':').is_some_and(|(id, secret)| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && secret.len() >= 30
+            && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    (!ok).then(|| t("זה לא נראה כמו טוקן של בוט (מספר, נקודתיים ומחרוזת ארוכה).", "This doesn't look like a bot token (a number, a colon and a long string)."))
 }
 
 fn outcome_text(o: ApplyDefaultOutcome) -> SharedString {
@@ -245,7 +261,7 @@ impl SettingsPage {
         let rdp = self.store.read(cx).status.as_ref().map(|st| st.rdp.clone()).unwrap_or_default();
         let warning = if s.default_state == Scope::RemoteSystems && !was_remote {
             Some((
-                t("אזהרת אבטחה — ברירת מחדל מסוכנת", "Security warning — dangerous default"),
+                t("אזהרת אבטחה: ברירת מחדל מסוכנת", "Security warning: dangerous default"),
                 t(
                     "בחרת \"כל הכתובות\" כמצב ברירת המחדל: ה-RDP ייפתח לכל האינטרנט, וכל חלון גישה זמני יחזור למצב פתוח-לחלוטין במקום להיסגר. מומלץ לבחור מצב מגביל. להמשיך בכל זאת?",
                     "You chose \"All addresses\" as the default state: RDP is opened to the whole internet, and every temporary window reverts to fully open instead of closing. A restrictive state is recommended. Continue anyway?",
@@ -255,8 +271,8 @@ impl SettingsPage {
             Some((
                 t("סיכון נעילה עצמית", "Self-lockout risk"),
                 t(
-                    "קבעת את ברירת המחדל ל\"סגור\" ורשימת \"מורשות תמיד\" ריקה. החלה עכשיו תשאיר גישה מקומית בלבד — ייתכן שתינעל החוצה מחיבור מרחוק. להמשיך בכל זאת?",
-                    "You set the default to \"Closed\" and the always-on list is empty. Applying it now leaves local access only — you may lock yourself out of remote connections. Continue anyway?",
+                    "קבעת את ברירת המחדל ל\"סגור\" ורשימת \"מורשות תמיד\" ריקה. החלה עכשיו תשאיר גישה מקומית בלבד, וייתכן שתינעל החוצה מחיבור מרחוק. להמשיך בכל זאת?",
+                    "You set the default to \"Closed\" and the always-on list is empty. Applying it now leaves local access only, and you may lock yourself out of remote connections. Continue anyway?",
                 ),
             ))
         } else if apply && s.default_state == Scope::WhiteList && !rdp.has_whitelist {
@@ -282,18 +298,15 @@ impl SettingsPage {
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let selected = if self.language == "en" { 1 } else { 0 };
-        section(t("כללי", "General")).child(
-            row().items_center().justify_between().gap(px(th::S_12)).child(kit::para(t("שפה", "Language"))).child(kit::segmented(
-                "language",
-                vec![t("עברית", "עברית"), t("English", "English")],
-                selected,
-                move |i, _, cx| {
+        section(t("כללי", "General"), None).child(
+            row().items_center().justify_between().gap(px(th::S_12)).child(row_label(t("שפת הממשק", "Interface language"))).child(
+                kit::segmented("language", vec![t("עברית", "עברית"), t("English", "English")], selected, move |i, _, cx| {
                     let _ = this.update(cx, |p, cx| {
                         p.language = if i == 1 { "en".into() } else { "he".into() };
                         cx.notify();
                     });
-                },
-            )),
+                }),
+            ),
         )
     }
 
@@ -307,93 +320,122 @@ impl SettingsPage {
             ))
         });
         let range = self.inputs.range.read(cx).text().to_string();
-        section(t("גישה", "Access"))
-            .child(row().child(kit::small(t("מצב ברירת מחדל", "Default state"))))
-            .child(row().flex_wrap().gap(px(th::S_8)).children(chips))
-            .child(kit::para(t(
-                "המצב שהחומה חוזרת אליו בסוף כל חלון גישה.",
-                "The state the firewall returns to at the end of every access window.",
-            )))
-            .child(row().child(
-                kit::button("apply-default", t("שמור והחל עכשיו", "Save and apply now"), Variant::Standard)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
-            ))
-            .child(input_field(
-                t("טווח רשת מקומית", "Local network range"),
-                &self.inputs.range,
-                320.,
-                Some(t("למשל 192.168.0.0-192.168.255.255, ‏10.0.0.0/8 או כתובת בודדת.", "e.g. 192.168.0.0-192.168.255.255, 10.0.0.0/8, or a single address.")),
-                range_error(&range),
-            ))
-            .child(kit::toggle_row(
-                "suppress-warning",
-                t("אל תזהיר לפני פתיחה לכל האינטרנט", "Don't warn before opening to the whole internet"),
-                self.suppress,
-                cx.listener(|this, _, _, cx| {
-                    this.suppress = !this.suppress;
-                    cx.notify();
-                }),
-            ))
+        section(
+            t("גישה", "Access"),
+            Some(t(
+                "לאן חומת האש חוזרת כשחלון גישה נסגר, ומה נחשב לרשת המקומית.",
+                "Where the firewall returns when an access window closes, and what counts as the local network.",
+            )),
+        )
+        .child(field_label(t("מצב ברירת מחדל", "Default state")))
+        .child(row().flex_wrap().gap(px(th::S_8)).children(chips))
+        .child(
+            row()
+                .items_center()
+                .justify_between()
+                .gap(px(th::S_16))
+                .child(hint(t(
+                    "המצב שהחומה חוזרת אליו בסוף כל חלון גישה. \"שמור והחל\" משנה את החומה כבר עכשיו.",
+                    "The state the firewall returns to after every access window. \"Save and apply\" changes the firewall right away.",
+                )))
+                .child(
+                    kit::button("apply-default", t("שמור והחל עכשיו", "Save and apply now"), Variant::Standard)
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
+                ),
+        )
+        .child(divider())
+        .child(input_field(
+            t("טווח רשת מקומית", "Local network range"),
+            &self.inputs.range,
+            320.,
+            Some(t("למשל 192.168.0.0-192.168.255.255, ‏10.0.0.0/8 או כתובת בודדת.", "e.g. 192.168.0.0-192.168.255.255, 10.0.0.0/8, or a single address.")),
+            range_error(&range),
+        ))
+        .child(divider())
+        .child(switch_row(
+            "suppress-warning",
+            t("אל תזהיר לפני פתיחה לכל האינטרנט", "Don't warn before opening to the whole internet"),
+            Some(t("מומלץ להשאיר כבוי: האזהרה עוצרת פתיחה בטעות של RDP לכל העולם.", "Best left off: the warning stops RDP from being opened to everyone by mistake.")),
+            self.suppress,
+            cx.listener(|this, _, _, cx| {
+                this.suppress = !this.suppress;
+                cx.notify();
+            }),
+        ))
     }
 
     fn brute_force(&self, cx: &mut Context<Self>) -> Div {
         let num_err = |i: &Entity<TextInput>, min: u32, cx: &App| parse_num(i.read(cx).text(), min).err();
         let (te, we, be) = (num_err(&self.inputs.threshold, 1, cx), num_err(&self.inputs.window, 1, cx), num_err(&self.inputs.ban, 0, cx));
-        section(t("הגנת Brute-force", "Brute-force protection"))
-            .child(kit::toggle_row(
-                "bf-enabled",
-                t("חסום אוטומטית כתובות עם ניסיונות התחברות כושלים", "Automatically ban addresses with failed logons"),
-                self.bf_enabled,
-                cx.listener(|this, _, _, cx| {
-                    this.bf_enabled = !this.bf_enabled;
-                    cx.notify();
-                }),
-            ))
-            .child(
-                row()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(px(th::S_16))
-                    .child(input_field(t("כישלונות עד חסימה", "Failures before ban"), &self.inputs.threshold, 150., None, te))
-                    .child(input_field(t("בתוך (דקות)", "Within (minutes)"), &self.inputs.window, 150., None, we))
-                    .child(input_field(t("משך חסימה (דקות, 0 = לצמיתות)", "Ban length (minutes, 0 = permanent)"), &self.inputs.ban, 150., None, be)),
-            )
-            .child(kit::small(t(
-                "כתובות מקומיות (רשת פרטית, localhost) לעולם אינן נחסמות.",
-                "Local addresses (private networks, localhost) are never banned.",
-            )))
+        let minutes = || Some(t("דקות", "minutes"));
+        section(
+            t("הגנת Brute-force", "Brute-force protection"),
+            Some(t("חסימה אוטומטית של כתובות שנכשלות שוב ושוב בהתחברות.", "Bans addresses that keep failing to log on.")),
+        )
+        .child(switch_row(
+            "bf-enabled",
+            t("חסום כתובות עם ניסיונות התחברות כושלים", "Ban addresses with failed logons"),
+            Some(t("כתובות מקומיות (רשת פרטית, localhost) לעולם אינן נחסמות.", "Local addresses (private networks, localhost) are never banned.")),
+            self.bf_enabled,
+            cx.listener(|this, _, _, cx| {
+                this.bf_enabled = !this.bf_enabled;
+                cx.notify();
+            }),
+        ))
+        .child(
+            row()
+                .flex_wrap()
+                .items_start()
+                .gap(px(th::S_24))
+                .when(!self.bf_enabled, |d| d.opacity(0.5))
+                .child(num_field(t("כישלונות עד חסימה", "Failures before ban"), &self.inputs.threshold, None, None, te))
+                .child(num_field(t("בתוך", "Within"), &self.inputs.window, minutes(), None, we))
+                .child(num_field(t("משך חסימה", "Ban length"), &self.inputs.ban, minutes(), Some(t("0 = לצמיתות", "0 = permanent")), be)),
+        )
     }
 
     fn telegram(&self, cx: &mut Context<Self>) -> Div {
-        let token_len = self.inputs.token.read(cx).text().chars().count();
+        let token = self.inputs.token.read(cx).text().to_string();
+        let token_len = token.trim().chars().count();
         let chats = self.inputs.chats.read(cx).text().to_string();
-        let token_box: gpui::AnyElement = if self.show_token {
+        let token_box: AnyElement = if self.show_token {
             div().w(px(360.)).child(self.inputs.token.clone()).into_any_element()
         } else {
-            let masked: SharedString = if token_len == 0 {
-                t("לא הוגדר", "Not set")
-            } else {
-                "•".repeat(token_len.min(24)).into()
-            };
-            row()
+            // Plain flex, not `row()`: the masked value is a machine string and stays LTR in Hebrew.
+            div()
+                .id("tg-token-mask")
                 .w(px(360.))
                 .h(px(34.))
                 .px(px(10.))
+                .flex()
                 .items_center()
                 .rounded(px(th::R_8))
                 .bg(th::wash())
                 .border_1()
                 .border_color(th::line_strong())
-                .text_size(px(th::FS_14))
-                .text_color(th::muted())
-                .child(masked)
+                .cursor_pointer()
+                .hover(|d| d.border_color(th::muted()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_token = true;
+                    cx.notify();
+                }))
+                .child(if token_len == 0 {
+                    kit::small(t("לא הוגדר", "Not set"))
+                } else {
+                    kit::mono("•".repeat(token_len.min(32))).text_color(th::muted())
+                })
                 .into_any_element()
         };
         let token_err = (self.tg_enabled && token_len == 0).then(|| t("כדי להפעיל את הבוט יש להזין טוקן.", "Enter a bot token to enable the bot."));
-        let toggle = |id: &'static str, he: &str, en: &str, on: bool, flip: fn(&mut Self)| {
-            kit::toggle_row(
+        let token_warn = token_warning(&token);
+        let token_hint = (token_err.is_none() && token_warn.is_none())
+            .then(|| t("מתקבל מ-\u{200E}@BotFather בטלגרם. לחץ על השדה כדי לערוך.", "You get it from @BotFather in Telegram. Click the field to edit."));
+        let switch = |id: &'static str, he: &str, en: &str, on: bool, flip: fn(&mut Self)| {
+            switch_row(
                 id,
                 t(he, en),
+                None,
                 on,
                 cx.listener(move |this, _, _, cx| {
                     flip(this);
@@ -401,93 +443,146 @@ impl SettingsPage {
                 }),
             )
         };
-        section(t("בוט טלגרם", "Telegram bot"))
-            .child(toggle("tg-enabled", "הפעל שליטה והתראות דרך טלגרם", "Enable control and alerts via Telegram", self.tg_enabled, |p| {
-                p.tg_enabled = !p.tg_enabled
-            }))
+        section(
+            t("בוט טלגרם", "Telegram bot"),
+            Some(t("שליטה ב-RdpGuard והתראות מצ'אט טלגרם.", "Control RdpGuard and get alerts from a Telegram chat.")),
+        )
+        .child(switch("tg-enabled", "הפעל את הבוט", "Enable the bot", self.tg_enabled, |p| p.tg_enabled = !p.tg_enabled))
+        .child(divider())
+        .child(
+            col()
+                .gap(px(6.))
+                .child(field_label(t("טוקן הבוט", "Bot token")))
+                .child(
+                    row().gap(px(th::S_8)).items_center().child(token_box).child(
+                        kit::button(
+                            "tg-show",
+                            if self.show_token { t("הסתר", "Hide") } else { t("הצג", "Show") },
+                            Variant::Standard,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_token = !this.show_token;
+                            cx.notify();
+                        })),
+                    ),
+                )
+                .children(token_hint.map(hint_small))
+                .children(token_err.map(error_text))
+                .children(token_warn.map(warn_text)),
+        )
+        .child(input_field(
+            t("מזהי צ'אט מורשים", "Allowed chat IDs"),
+            &self.inputs.chats,
+            360.,
+            Some(t(
+                "מספרים מופרדים בפסיקים. רק צ'אטים אלה יכולים לשלוט בבוט ולקבל התראות.",
+                "Comma-separated numbers. Only these chats may command the bot and receive alerts.",
+            )),
+            parse_chats(&chats).err(),
+        ))
+        .child(divider())
+        .child(field_label(t("התראות", "Alerts")))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(th::S_12))
+                .when(!self.tg_enabled, |d| d.opacity(0.5))
+                .child(switch("tg-sessions", "כשסשן RDP מתחבר", "When an RDP session connects", self.notify_sessions, |p| {
+                    p.notify_sessions = !p.notify_sessions
+                }))
+                .child(switch("tg-bans", "כשכתובת נחסמת", "When an address is banned", self.notify_bans, |p| p.notify_bans = !p.notify_bans)),
+        )
+        .child(divider())
+        .child(field_label(t("איך מחברים", "How to connect")))
+        .child(step(
+            1,
+            t(
+                "בטלגרם, פתח שיחה עם \u{200E}@BotFather, שלח \u{200E}/newbot ועקוב אחר ההוראות. הדבק את הטוקן שתקבל בשדה למעלה.",
+                "In Telegram, open a chat with @BotFather, send /newbot and follow the steps. Paste the token you get into the field above.",
+            ),
+        ))
+        .child(step(
+            2,
+            t(
+                "הפעל את הבוט, שמור, ושלח לבוט שלך הודעה כלשהי. הוא יענה עם מזהה הצ'אט שלך.",
+                "Enable the bot, save, and send your bot any message. It replies with your chat ID.",
+            ),
+        ))
+        .child(step(
+            3,
+            t(
+                "הוסף את המזהה לרשימת הצ'אטים המורשים ושמור שוב. שלח \u{200E}/help לבוט כדי לראות את הפקודות.",
+                "Add that ID to the allowed chat IDs and save again. Send /help to the bot to see its commands.",
+            ),
+        ))
+    }
+
+    /// Save bar under the last editable section, so a long form does not end without its action.
+    fn save_bar(&self, cx: &mut Context<Self>) -> Div {
+        let dirty = self.base.is_some() && self.build(cx).map_or(true, |s| Some(&s) != self.base.as_ref());
+        let status = if dirty {
+            row()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(8.)).rounded_full().bg(th::warn()))
+                .child(kit::para(t("יש שינויים שלא נשמרו", "You have unsaved changes")).text_color(th::ink()))
+        } else {
+            row().child(hint_small(t("כל השינויים נשמרו", "All changes saved")))
+        };
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(th::S_12))
+            .px(px(th::S_4))
+            .child(status)
             .child(
-                col()
-                    .gap(px(6.))
-                    .child(kit::small(t("טוקן הבוט", "Bot token")))
-                    .child(
-                        row().gap(px(th::S_8)).items_center().child(token_box).child(
-                            kit::button(
-                                "tg-show",
-                                if self.show_token { t("הסתר", "Hide") } else { t("הצג / ערוך", "Show / edit") },
-                                Variant::Standard,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_token = !this.show_token;
-                                cx.notify();
-                            })),
-                        ),
-                    )
-                    .children(token_err.map(error_text)),
-            )
-            .child(input_field(
-                t("מזהי צ'אט מורשים", "Allowed chat IDs"),
-                &self.inputs.chats,
-                360.,
-                Some(t(
-                    "מספרים מופרדים בפסיקים. רק צ'אטים אלה יכולים לשלוט בבוט ולקבל התראות.",
-                    "Comma-separated numbers. Only these chats may command the bot and receive alerts.",
-                )),
-                parse_chats(&chats).err(),
-            ))
-            .child(toggle("tg-sessions", "התראה כשסשן RDP מתחבר", "Alert when an RDP session connects", self.notify_sessions, |p| {
-                p.notify_sessions = !p.notify_sessions
-            }))
-            .child(toggle("tg-bans", "התראה כשכתובת נחסמת", "Alert when an address is banned", self.notify_bans, |p| {
-                p.notify_bans = !p.notify_bans
-            }))
-            .child(
-                col()
-                    .gap(px(th::S_4))
-                    .pt(px(th::S_4))
-                    .child(kit::small(t("איך מחברים", "How to connect")))
-                    .child(kit::para(t(
-                        "1. בטלגרם, פתח שיחה עם \u{200E}@BotFather, שלח \u{200E}/newbot ועקוב אחר ההוראות. העתק את הטוקן שתקבל לשדה למעלה.",
-                        "1. In Telegram, open a chat with @BotFather, send /newbot and follow the steps. Paste the token you get into the field above.",
-                    )))
-                    .child(kit::para(t(
-                        "2. הפעל את הבוט, שמור, ושלח לבוט שלך הודעה כלשהי — הוא יענה עם מזהה הצ'אט שלך.",
-                        "2. Enable the bot, save, and send your bot any message — it replies with your chat ID.",
-                    )))
-                    .child(kit::para(t(
-                        "3. הוסף את המזהה לרשימת הצ'אטים המורשים ושמור שוב. שלח \u{200E}/help לבוט כדי לראות את הפקודות.",
-                        "3. Add that ID to the allowed chat IDs and save again. Send /help to the bot to see its commands.",
-                    ))),
+                kit::button("settings-save-bottom", t("שמור הגדרות", "Save settings"), Variant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
             )
     }
 
-    fn service(cx: &mut Context<Self>) -> Div {
-        section(t("שירות", "Service"))
-            .child(kit::para(t(
-                "הסרת השירות מפסיקה את כל האכיפה: חלונות גישה לא ייסגרו, Brute-force והבוט ייעצרו. חוקי החומה יישארו במצבם האחרון.",
-                "Uninstalling stops all enforcement: access windows will not close, brute-force protection and the bot stop. Firewall rules stay in their last state.",
-            )))
-            .child(row().child(kit::button("svc-uninstall", t("הסר את השירות", "Uninstall the service"), Variant::Danger).on_click(
-                cx.listener(|_, _, _, cx| {
-                    confirm(
-                        cx,
-                        t("להסיר את השירות?", "Uninstall the service?"),
-                        t(
-                            "השירות ייעצר ויוסר. RdpGuard יפסיק לאכוף את חוקי הגישה עד להתקנה מחדש.",
-                            "The service is stopped and removed. RdpGuard stops enforcing access rules until it is reinstalled.",
-                        ),
-                        t("הסר את השירות", "Uninstall the service"),
-                        true,
-                        |_, cx| uninstall(cx),
+    fn danger_zone(cx: &mut Context<Self>) -> Div {
+        kit::card()
+            .gap(px(th::S_16))
+            .child(row().child(heading(t("אזור מסוכן", "Danger zone")).text_color(th::danger())))
+            .child(
+                row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(th::S_16))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(th::S_4))
+                            .child(row_label(t("הסרת השירות", "Uninstall the service")))
+                            .child(hint(t(
+                                "מפסיק את כל האכיפה: חלונות גישה לא ייסגרו, ה-Brute-force והבוט ייעצרו. חוקי החומה יישארו במצבם האחרון.",
+                                "Stops all enforcement: access windows will not close, brute-force protection and the bot stop. Firewall rules stay in their last state.",
+                            ))),
                     )
-                }),
-            )))
+                    .child(danger_button("svc-uninstall", t("הסר את השירות", "Uninstall service")).on_click(cx.listener(|_, _, _, cx| {
+                        confirm(
+                            cx,
+                            t("להסיר את השירות?", "Uninstall the service?"),
+                            t(
+                                "השירות ייעצר ויוסר. RdpGuard יפסיק לאכוף את חוקי הגישה עד להתקנה מחדש.",
+                                "The service is stopped and removed. RdpGuard stops enforcing access rules until it is reinstalled.",
+                            ),
+                            t("הסר את השירות", "Uninstall the service"),
+                            true,
+                            |_, cx| uninstall(cx),
+                        )
+                    }))),
+            )
     }
 
     fn about(&self, cx: &App) -> Div {
         let version = self.store.read(cx).status.as_ref().map(|s| s.version.clone()).unwrap_or_else(|| "?".into());
-        section(t("אודות", "About"))
-            .child(row().child(kit::strong(t(format!("RdpGuard גרסה {version}"), format!("RdpGuard version {version}")))))
-            .child(kit::para(t(
+        section(t("אודות", "About"), None)
+            .child(row().child(row_label(t(format!("RdpGuard גרסה {version}"), format!("RdpGuard version {version}")))))
+            .child(hint(t(
                 "בקרת גישת RDP מבוססת-זמן ל-Windows: חלונות גישה, רשימות, הגנת Brute-force, ניטור סשנים ובוט טלגרם. כתוב ב-Rust.",
                 "Time-based RDP access control for Windows: access windows, address lists, brute-force protection, session monitoring and a Telegram bot. Written in Rust.",
             )))
@@ -525,7 +620,7 @@ fn commit(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App
 
 fn uninstall(cx: &mut App) {
     if super::demo::enabled() {
-        toast(cx, t("מצב הדגמה — השירות לא הוסר.", "Demo mode — the service was not removed."), ToastKind::Info);
+        toast(cx, t("מצב הדגמה: השירות לא הוסר.", "Demo mode: the service was not removed."), ToastKind::Info);
         return;
     }
     let bg = cx.background_executor().clone();
@@ -542,13 +637,13 @@ fn uninstall(cx: &mut App) {
     .detach();
 }
 
-/// Selectable pill (default-state picker).
+/// Selectable pill (default-state picker). The active one differs by fill, weight and a dot, not hue alone.
 fn chip(id: SharedString, label: SharedString, active: bool) -> Stateful<Div> {
-    div()
+    row()
         .id(id)
         .h(px(32.))
         .px(px(th::S_12))
-        .flex()
+        .gap(px(6.))
         .items_center()
         .rounded(px(th::R_8))
         .border_1()
@@ -556,22 +651,123 @@ fn chip(id: SharedString, label: SharedString, active: bool) -> Stateful<Div> {
         .text_size(px(th::FS_14))
         .border_color(if active { th::signal() } else { th::line() })
         .bg(if active { th::signal_wash() } else { th::wash() })
-        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(th::ink()))
-        .when(!active, |d| d.text_color(th::muted()).hover(|d| d.border_color(th::line_strong())))
+        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(th::ink()).child(div().size(px(6.)).rounded_full().bg(th::signal())))
+        .when(!active, |d| d.text_color(th::muted()).hover(|d| d.border_color(th::line_strong()).text_color(th::ink())))
         .child(label)
+}
+
+/// Outline destructive button: quiet at rest, fills red on hover.
+fn danger_button(id: &'static str, label: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(32.))
+        .px(px(th::S_16))
+        .flex()
+        .items_center()
+        .rounded(px(th::R_8))
+        .border_1()
+        .border_color(th::danger())
+        .text_color(th::danger())
+        .text_size(px(th::FS_14))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|s| s.bg(th::danger()).text_color(th::on_signal()))
+        .active(|s| s.opacity(0.85))
+        .child(label)
+}
+
+/// Section title: one step above field labels.
+fn heading(text: SharedString) -> Div {
+    div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(th::ink()).child(text)
+}
+
+/// Label of a whole row (switch, language): full ink, it is the thing being set.
+fn row_label(text: SharedString) -> Div {
+    kit::para(text).text_color(th::ink())
+}
+
+/// Label above a text box.
+fn field_label(text: SharedString) -> Div {
+    row().child(kit::small(text).text_color(th::muted()).font_weight(FontWeight::MEDIUM))
+}
+
+/// Wrapping secondary text on the start side.
+fn hint(text: SharedString) -> Div {
+    kit::para(text).text_size(px(13.)).flex_1().min_w(px(0.))
+}
+
+fn hint_small(text: SharedString) -> Div {
+    kit::small(text)
 }
 
 fn error_text(e: SharedString) -> Div {
     kit::small(e).text_color(th::danger())
 }
 
+fn warn_text(e: SharedString) -> Div {
+    kit::small(e).text_color(th::warn())
+}
+
+fn divider() -> Div {
+    div().h(px(1.)).bg(th::line())
+}
+
+/// Label (+ optional hint under it) on the start side, switch on the end side.
+fn switch_row(
+    id: &'static str,
+    label: SharedString,
+    sub: Option<SharedString>,
+    on: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    row()
+        .items_center()
+        .justify_between()
+        .gap(px(th::S_16))
+        .child(col().flex_1().min_w(px(0.)).gap(px(2.)).child(row_label(label)).children(sub.map(hint)))
+        .child(kit::toggle(id, on).on_click(on_click))
+}
+
+/// Numbered setup step.
+fn step(n: u8, text: SharedString) -> Div {
+    row()
+        .items_start()
+        .gap(px(th::S_8))
+        .child(
+            div()
+                .flex_none()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(th::wash_strong())
+                .text_size(px(th::FS_12))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th::muted())
+                .child(n.to_string()),
+        )
+        .child(hint(text))
+}
+
 /// Label, a fixed-width text box on the start side, optional hint and inline error.
 fn input_field(label: SharedString, input: &Entity<TextInput>, width: f32, hint: Option<SharedString>, err: Option<SharedString>) -> Div {
     col()
         .gap(px(6.))
-        .child(kit::small(label))
+        .child(field_label(label))
         .child(div().w(px(width)).child(input.clone()))
-        .children(hint.map(kit::small))
+        .children(if err.is_some() { None } else { hint.map(hint_small) })
+        .children(err.map(error_text))
+}
+
+/// Short number box with its unit beside it ("10 minutes").
+fn num_field(label: SharedString, input: &Entity<TextInput>, unit: Option<SharedString>, hint: Option<SharedString>, err: Option<SharedString>) -> Div {
+    col()
+        .gap(px(6.))
+        .child(field_label(label))
+        .child(row().items_center().gap(px(th::S_8)).child(div().w(px(96.)).child(input.clone())).children(unit.map(kit::small)))
+        .children(if err.is_some() { None } else { hint.map(hint_small) })
         .children(err.map(error_text))
 }
 
@@ -593,13 +789,29 @@ impl Render for SettingsPage {
             .child(self.access(cx))
             .child(self.brute_force(cx))
             .child(self.telegram(cx))
-            .child(Self::service(cx))
-            .child(self.about(cx));
+            .child(self.save_bar(cx))
+            .child(self.about(cx))
+            .child(Self::danger_zone(cx));
         kit::page("settings", t("הגדרות", "Settings"), Some(actions), body)
     }
 }
 
-/// Card with a heading on the start side (`kit::section` leaves it on the left in Hebrew).
-fn section(title: SharedString) -> Div {
-    kit::card().child(row().child(kit::strong(title)))
+/// Card with a heading and an optional one-line purpose, both on the start side.
+fn section(title: SharedString, desc: Option<SharedString>) -> Div {
+    kit::card().gap(px(th::S_16)).child(col().gap(px(th::S_4)).child(heading(title)).children(desc.map(|d| kit::para(d).text_size(px(13.)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_shape() {
+        assert!(token_warning("").is_none());
+        assert!(token_warning("  123456789:AAHk3vQ2x_Zp-9LmNoPqRsTuVwXyZ012345 ").is_none());
+        assert!(token_warning("123456789").is_some());
+        assert!(token_warning("abc:AAHk3vQ2x_Zp-9LmNoPqRsTuVwXyZ012345").is_some());
+        assert!(token_warning("123:short").is_some());
+        assert!(token_warning("123:AAHk3vQ2x Zp-9LmNoPqRsTuVwXyZ012345").is_some());
+    }
 }

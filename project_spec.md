@@ -57,6 +57,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.0 UI: settings and diagnostics** (2026-12-17): settings sections get a purpose line and dividers; brute-force numbers show units and dim when off; the token box stays LTR, masked, click to edit, with a soft format check; a save bar shows unsaved changes; uninstall moved to a quiet danger zone. Diagnostics opens with a pass/problem verdict, uses dot + word values on hairline rows, and lists one remote address per line.
 - **1.1.0 fix** (2026-12-17): the service crashed at startup (access violation): COM was closed before the firewall rule objects were released. COM is now not closed per call.
 - **1.1.0** (2026-12-17): the UI rewritten from Tauri/HTML to native GPUI, 100% Rust, with Arke's design.
 - **1.0.0** (2026-12-17): initial port. Parity with RdpWatcher v4 plus brute-force protection, a session monitor, a CLI and a Telegram bot. Intentional differences are listed in [PORTING.md](PORTING.md).
