@@ -5,7 +5,7 @@
 use super::kit::{self, Tone, Variant, col, row};
 use super::text_input::TextInput;
 use super::{ToastKind, call, confirm, refresh, t, theme as th, toast};
-use gpui::{Context, Entity, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, Entity, Focusable, Hsla, SharedString, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::Client;
 use rdpguard_core::validate::is_valid_ipv4;
@@ -65,9 +65,10 @@ impl Lists {
     }
 
     fn make_row(&mut self, c: &Client, cx: &mut Context<Self>) -> Row {
-        let input = |cx: &mut Context<Self>, placeholder: &str, text: &str| {
+        let input = |cx: &mut Context<Self>, placeholder: &str, text: &str, ltr: bool| {
             let e = cx.new(|cx| {
                 let mut i = TextInput::new(placeholder, cx);
+                i.set_ltr(ltr);
                 i.set_text(text.to_string(), cx);
                 i
             });
@@ -75,8 +76,9 @@ impl Lists {
             cx.observe(&e, |_, _, cx| cx.notify()).detach();
             e
         };
-        let address = input(cx, "203.0.113.7", &c.address);
-        let name = input(cx, "", &c.name);
+        // Addresses stay left-to-right in Hebrew too; the name follows the UI language.
+        let address = input(cx, "x.x.x.x", &c.address, true);
+        let name = input(cx, &t("שם לזיהוי (לא חובה)", "Label (optional)"), &c.name, false);
         self.next_id += 1;
         Row { id: self.next_id, address, name, is_open: c.is_open, flagged: false }
     }
@@ -99,7 +101,8 @@ impl Lists {
                     Ok(Response::Lists { white_list, always_on }) => {
                         l.error = None;
                         l.reset_tab(Tab::White, white_list, cx);
-                        l.reset_tab(Tab::Always, always_on, cx);                    }
+                        l.reset_tab(Tab::Always, always_on, cx);
+                    }
                     Ok(_) => l.error = Some(t("תשובה לא צפויה מהשירות.", "Unexpected reply from the service.")),
                     Err(e) => l.error = Some(e.into()),
                 }
@@ -147,9 +150,11 @@ impl Lists {
             })
     }
 
-    fn add_row(&mut self, cx: &mut Context<Self>) {
+    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blank = Client { address: String::new(), name: String::new(), is_open: self.tab == Tab::Always };
         let row = self.make_row(&blank, cx);
+        // Straight into typing: the new line's address field takes the focus.
+        row.address.read(cx).focus_handle(cx).focus(window, cx);
         self.rows[self.tab.index()].push(row);
         cx.notify();
     }
@@ -232,8 +237,9 @@ impl Lists {
         });
     }
 
-    /// Red border when the address is visibly wrong: invalid, duplicated, or flagged by Save.
-    fn bad_rows(&self, tab: Tab, cx: &Context<Self>) -> Vec<bool> {
+    /// Per row, what is visibly wrong with the address (invalid, duplicated, or missing when Save
+    /// flagged a name with no address), shown right under that row while the user types.
+    fn row_errors(&self, tab: Tab, cx: &Context<Self>) -> Vec<Option<SharedString>> {
         let cur = self.current(tab, cx);
         let mut count = HashMap::<&str, usize>::new();
         for c in &cur {
@@ -247,8 +253,15 @@ impl Lists {
             .zip(&cur)
             .map(|(r, c)| {
                 let a = c.address.trim();
-                let name_only = a.is_empty() && !c.name.trim().is_empty();
-                (!a.is_empty() && !is_valid_ipv4(a)) || count.get(a).is_some_and(|n| *n > 1) || (r.flagged && name_only)
+                if a.is_empty() {
+                    (r.flagged && !c.name.trim().is_empty()).then(|| t("חסרה כתובת IP לשם הזה.", "This name has no IP address."))
+                } else if !is_valid_ipv4(a) {
+                    Some(t("כתובת IPv4 בודדת, למשל 203.0.113.7. טווחים ו-CIDR אינם נתמכים.", "A single IPv4 address, e.g. 203.0.113.7. Ranges and CIDR are not accepted."))
+                } else if count.get(a).is_some_and(|n| *n > 1) {
+                    Some(t("הכתובת מופיעה יותר מפעם אחת ברשימה.", "This address is in the list more than once."))
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -257,33 +270,55 @@ impl Lists {
         let tab = self.tab;
         let rows = &self.rows[tab.index()];
         if rows.is_empty() {
-            let text = match tab {
-                Tab::White => t("אין עדיין כתובות ברשימה הלבנה. לחץ \"הוסף\" כדי להתחיל.", "No whitelisted addresses yet. Click \"Add\" to start."),
-                Tab::Always => t("אין עדיין כתובות מורשות-תמיד. לחץ \"הוסף\" כדי להתחיל.", "No always-on addresses yet. Click \"Add\" to start."),
+            let (title, body) = match tab {
+                Tab::White => (
+                    t("הרשימה הלבנה ריקה", "The whitelist is empty"),
+                    t("כתובות כאן יקבלו גישה כשתפתח חלון \"רשימה לבנה\".", "Addresses here get access when you open a \"Whitelist\" window."),
+                ),
+                Tab::Always => (
+                    t("אין כתובות מורשות תמיד", "No always-on addresses"),
+                    t("הוסף כאן את הכתובת שממנה אתה מנהל את המחשב.", "Add the address you administer this machine from."),
+                ),
             };
-            return kit::card().child(kit::empty(text));
+            return kit::card().child(
+                div()
+                    .py(px(th::S_20))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(th::S_8))
+                    .child(kit::strong(title))
+                    .child(kit::small(body))
+                    .child(
+                        div().pt(px(th::S_4)).child(
+                            kit::button("lists-add-empty", t("הוסף כתובת", "Add address"), Variant::Primary)
+                                .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                        ),
+                    ),
+            );
         }
-        let bad = self.bad_rows(tab, cx);
+        let errors = self.row_errors(tab, cx);
         let always = tab == Tab::Always;
+        // Labels start where the text inside the inputs starts (1 px ring + 10 px input padding).
+        let label = |text: SharedString| row().px(px(11.)).child(kit::small(text));
         let header = row()
             .gap(px(th::S_12))
             .px(px(th::S_4))
-            .child(div().w(px(ADDR_W)).flex_none().child(row().child(kit::small(t("כתובת IP", "IP address")))))
-            .child(div().flex_1().min_w(px(0.)).child(row().child(kit::small(t("שם", "Name")))))
+            .child(div().w(px(ADDR_W)).flex_none().child(label(t("כתובת IP", "IP address"))))
+            .child(div().flex_1().min_w(px(0.)).child(label(t("שם", "Name"))))
             .when(always, |d| {
                 d.child(div().w(px(OPEN_W)).flex_none().child(row().justify_center().child(kit::small(t("פתוח", "Open")))))
             })
             .child(div().w(px(REMOVE_W)).flex_none());
         let lines: Vec<_> = rows
             .iter()
-            .zip(bad)
-            .map(|(r, bad)| {
+            .zip(errors)
+            .map(|(r, err)| {
                 let id = r.id;
-                row()
+                let line = row()
                     .gap(px(th::S_12))
                     .items_center()
-                    .px(px(th::S_4))
-                    .child(div().w(px(ADDR_W)).flex_none().child(outline(bad, r.address.clone())))
+                    .child(div().w(px(ADDR_W)).flex_none().child(outline(err.is_some(), r.address.clone())))
                     .child(div().flex_1().min_w(px(0.)).child(outline(false, r.name.clone())))
                     .when(always, |d| {
                         d.child(
@@ -295,14 +330,38 @@ impl Lists {
                     })
                     .child(
                         div().w(px(REMOVE_W)).flex_none().flex().justify_center().child(
-                            kit::button(SharedString::from(format!("list-remove-{id}")), t("הסר", "Remove"), Variant::Subtle)
+                            remove_button(SharedString::from(format!("list-remove-{id}")))
                                 .on_click(cx.listener(move |this, _, _, cx| this.remove_row(tab, id, cx))),
                         ),
-                    )
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(th::S_4))
+                    .px(px(th::S_4))
+                    .child(line)
+                    .children(err.map(|e| row().px(px(11.)).child(kit::small(e).text_color(th::danger()))))
             })
             .collect();
         kit::card().gap(px(th::S_8)).child(header).children(lines)
     }
+}
+
+/// Quiet "Remove" that turns danger on hover, so the destructive meaning shows before the click.
+/// (kit's Subtle variant already sets a hover style, and gpui allows only one.)
+fn remove_button(id: SharedString) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(th::S_8))
+        .flex()
+        .items_center()
+        .rounded(px(th::R_4))
+        .text_size(px(th::FS_12))
+        .text_color(th::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(th::wash_strong()).text_color(th::danger()))
+        .child(t("הסר", "Remove"))
 }
 
 /// A 1px ring around an input: danger when `bad`, invisible otherwise (keeps the layout still).
@@ -314,7 +373,8 @@ fn outline(bad: bool, input: Entity<TextInput>) -> gpui::Div {
         c.a = 0.;
         c
     };
-    div().p(px(1.)).rounded(px(th::R_8 + 2.)).border_1().border_color(color).child(input)
+    // Clip: a value longer than the box would otherwise paint over the next column.
+    div().p(px(1.)).rounded(px(th::R_8 + 2.)).border_1().border_color(color).overflow_hidden().child(input)
 }
 
 impl Render for Lists {
@@ -324,7 +384,10 @@ impl Render for Lists {
         let this = cx.weak_entity();
         let tabs = kit::segmented(
             "lists-tab",
-            vec![t("רשימה לבנה", "Whitelist"), t("מורשות תמיד", "Always-on")],
+            vec![
+                t(format!("רשימה לבנה ({})", self.rows[0].len()), format!("Whitelist ({})", self.rows[0].len())),
+                t(format!("מורשות תמיד ({})", self.rows[1].len()), format!("Always-on ({})", self.rows[1].len())),
+            ],
             tab.index(),
             move |i, _, cx| {
                 let _ = this.update(cx, |l, cx| {
@@ -358,12 +421,17 @@ impl Render for Lists {
                     .when(dirty, |d| d.child(kit::badge(t("שינויים לא שמורים", "Unsaved changes"), Tone::Warn)))
                     .child(
                         kit::button("lists-add", t("הוסף", "Add"), Variant::Standard)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_row(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
                     )
                     .child(
-                        kit::button("lists-save", t("שמור", "Save"), Variant::Primary)
-                            .when(self.saving, |d| d.opacity(0.6))
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        // Primary only when there is something to save; otherwise it reads as done.
+                        kit::button("lists-save", t("שמור", "Save"), if dirty { Variant::Primary } else { Variant::Standard })
+                            .when(self.saving || !dirty, |d| d.opacity(0.5).cursor_default())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if dirty {
+                                    this.save(cx)
+                                }
+                            })),
                     ),
             );
         let first_load = self.loading && self.rows.iter().all(Vec::is_empty);
