@@ -68,8 +68,10 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 ; this also replaces the old service binary, so the "service runs another version" banner clears.
 Filename: "{app}\rdpguard.exe"; Parameters: "service install"; StatusMsg: "{cm:ServiceStatus}"; \
   Flags: runhidden waituntilterminated; Tasks: service
+; A postinstall entry runs as the original, non-elevated user by default; rdpguard.exe requires
+; administrator rights, so that fails with error 740. runascurrentuser keeps Setup's elevation.
 Filename: "{app}\rdpguard.exe"; Description: "{cm:LaunchProgram,RdpGuard}"; \
-  Flags: nowait postinstall skipifsilent
+  Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 ; Stops and deletes the service and the brute-force block rule. Fails harmlessly if it is not installed.
