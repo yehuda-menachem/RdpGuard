@@ -2,6 +2,7 @@
 //! disconnect / log off per session.
 
 use super::kit::{self, Tone, Variant, row};
+use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, theme as th, toast};
 use gpui::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
@@ -21,6 +22,7 @@ pub struct Sessions {
     inflight: bool,
     /// Page shown and service running at the last store change.
     was_visible: bool,
+    message: Entity<TextInput>,
 }
 
 impl Sessions {
@@ -50,7 +52,8 @@ impl Sessions {
             }
         })
         .detach();
-        Sessions { store, list: None, error: None, seq: 0, inflight: false, was_visible: false }
+        let message = cx.new(|cx| TextInput::new(if is_rtl() { "הודעה למשתמשים…" } else { "Message to users…" }, cx));
+        Sessions { store, list: None, error: None, seq: 0, inflight: false, was_visible: false, message }
     }
 
     /// This page is on screen (it is current and the service runs, so the gate is not shown).
@@ -135,6 +138,7 @@ impl Sessions {
         // over the data. Log off keeps the danger color in its label.
         let actions = row()
             .gap(px(th::S_4))
+            .flex_wrap()
             .child(
                 compact(kit::button(("disc", i), t("נתק", "Disconnect"), Variant::Standard))
                     .on_click(move |_, _, cx| Self::kick(weak.clone(), &s1, false, cx)),
@@ -144,6 +148,25 @@ impl Sessions {
                     .text_color(th::danger())
                     .on_click(move |_, _, cx| Self::kick(weak2.clone(), &s2, true, cx)),
             );
+        // Message / shadow: only sessions with a user; shadowing your own session is not possible.
+        let actions = if s.user.is_empty() {
+            actions
+        } else {
+            let id = s.id;
+            let weak3 = cx.weak_entity();
+            let own = Some(id) == own_session();
+            actions
+                .child(compact(kit::button(("msg", i), t("הודעה", "Message"), Variant::Standard)).on_click(move |_, _, cx| {
+                    if let Some(this) = weak3.upgrade() {
+                        let text = this.read(cx).message.read(cx).text().to_string();
+                        send_message(Some(id), text, cx);
+                    }
+                }))
+                .when(!own, |a| {
+                    a.child(compact(kit::button(("view", i), t("צפה", "View"), Variant::Standard)).on_click(move |_, _, cx| shadow(id, false, cx)))
+                        .child(compact(kit::button(("control", i), t("שלוט", "Control"), Variant::Standard)).on_click(move |_, _, cx| shadow(id, true, cx)))
+                })
+        };
         // User name in ink, its domain quieter underneath: the name is what you scan for.
         let user = if s.user.is_empty() {
             dash()
@@ -161,6 +184,60 @@ impl Sessions {
             if s.win_station.is_empty() { dash() } else { wrap(s.win_station.clone().into()).text_color(th::muted()).into_any_element() },
             actions.into_any_element(),
         ]
+    }
+}
+
+/// The session this UI runs in.
+fn own_session() -> Option<u32> {
+    let mut id = 0u32;
+    // SAFETY: `id` is a live out-parameter.
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id) }.ok().map(|_| id)
+}
+
+fn send_message(id: Option<u32>, text: String, cx: &mut App) {
+    if text.trim().is_empty() {
+        toast(cx, t("כתוב קודם את ההודעה בשדה שמעל הטבלה.", "Type the message in the box above the table first."), ToastKind::Error);
+        return;
+    }
+    call(cx, Request::SendMessage { id, text }, |r, cx| match r {
+        Ok(_) => toast(cx, t("ההודעה נשלחה.", "Message sent."), ToastKind::Ok),
+        Err(e) => toast(cx, e, ToastKind::Error),
+    });
+}
+
+/// Open the built-in Remote Desktop client: shadow a session, or a test connection to this machine.
+fn mstsc(args: &[String], cx: &mut App) {
+    if let Err(e) = std::process::Command::new("mstsc.exe").args(args).spawn() {
+        toast(cx, t(format!("לא ניתן להפעיל את mstsc: {e}"), format!("Could not start mstsc: {e}")), ToastKind::Error);
+    }
+}
+
+fn shadow(id: u32, control: bool, cx: &mut App) {
+    let mut args = vec![format!("/shadow:{id}")];
+    if control {
+        args.push("/control".into());
+    }
+    mstsc(&args, cx);
+}
+
+/// A real RDP connection to this machine through 127.0.0.2, to check the listener, the port and the
+/// login end to end.
+fn test_session(port: u16, cx: &mut App) {
+    let open = move |cx: &mut App| mstsc(&[format!("/v:127.0.0.2:{port}")], cx);
+    if rdpguard_core::rdpextras::is_server() {
+        open(cx);
+    } else {
+        confirm(
+            cx,
+            t("לפתוח סשן בדיקה?", "Open a test session?"),
+            t(
+                "במחשב שאינו שרת יש רק סשן אחד: התחברות עם המשתמש שלך תעביר אליה את הסשן הנוכחי, וההתחברות עם משתמש אחר תנתק אותך. לבדיקה מלאה התחבר עם משתמש אחר, או ממחשב אחר.",
+                "A non-server Windows has one session: signing in as yourself moves your current session into it, and signing in as someone else signs you out. For a full test, use another user or another computer.",
+            ),
+            t("פתח", "Open"),
+            false,
+            move |_, cx| open(cx),
+        );
     }
 }
 
@@ -222,7 +299,7 @@ impl Render for Sessions {
                     t("תחנה", "Station"),
                     SharedString::default(),
                 ],
-                &[0.45, 1.3, 1.1, 1.3, 0.9, 1.0, 1.9],
+                &[0.45, 1.2, 1.0, 1.2, 0.8, 0.9, 2.6],
                 rows,
             )
             .into_any_element()
@@ -232,7 +309,25 @@ impl Render for Sessions {
             .flex_col()
             .gap(px(th::S_16))
             .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת הסשנים נכשלה", "Could not load sessions"), Some(e))))
+            .child(
+                kit::card().child(
+                    row()
+                        .items_center()
+                        .gap(px(th::S_8))
+                        .child(div().flex_1().min_w(px(0.)).child(self.message.clone()))
+                        .child(kit::button("msg-all", t("שלח לכולם", "Send to all"), Variant::Standard).on_click(cx.listener(|this, _, _, cx| {
+                            let text = this.message.read(cx).text().to_string();
+                            send_message(None, text, cx);
+                        }))),
+                ),
+            )
             .child(kit::card().child(content));
-        kit::page("sessions", t("סשנים פעילים", "Active sessions"), Some(subtitle.into_any_element()), body)
+        let port = self.store.read(cx).status.as_ref().map_or(rdpguard_core::DEFAULT_RDP_PORT, |s| s.rdp.port);
+        let header = row()
+            .items_center()
+            .gap(px(th::S_12))
+            .child(subtitle)
+            .child(kit::button("test-session", t("פתח סשן בדיקה", "Open a test session"), Variant::Standard).on_click(move |_, _, cx| test_session(port, cx)));
+        kit::page("sessions", t("סשנים פעילים", "Active sessions"), Some(header.into_any_element()), body)
     }
 }

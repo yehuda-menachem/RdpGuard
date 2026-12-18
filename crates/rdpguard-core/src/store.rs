@@ -226,6 +226,17 @@ pub fn set_bans(bans: &[Ban]) -> Result<()> {
     save(&crate::paths::bans(), &bans)
 }
 
+// ---- policy values written by RdpGuard ----
+
+pub fn owned_policy() -> Vec<String> {
+    let _g = guard();
+    load(&crate::paths::owned_policy())
+}
+pub fn set_owned_policy(names: &[String]) -> Result<()> {
+    let _g = guard();
+    save(&crate::paths::owned_policy(), &names)
+}
+
 // ---- unconfirmed RDP settings ----
 
 pub fn rdp_pending() -> Option<crate::rdpconfig::RdpPending> {

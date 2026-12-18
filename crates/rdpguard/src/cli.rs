@@ -32,6 +32,18 @@ USAGE: rdpguard <command> [args]   (run from an elevated terminal)
   rdp security rdp|negotiate|tls
   rdp encryption low|client|high|fips
   rdp confirm                     keep a change; unconfirmed changes revert after 3 minutes
+  rdp restart                     restart Remote Desktop Services (connections drop)
+  rdp extras                      session limits, redirection, hardening, performance
+  rdp set <field> <value>         idle|disconnected|session <min|off>, end-on-limit on|off,
+                                  single-session on|off, max-connections <n|off>,
+                                  shadow off|control|control-silent|view|view-silent,
+                                  clipboard|drives|printers|audio|mic|com|pnp on|off,
+                                  program <path.exe|off>, hide-last-user on|off,
+                                  udp on|off, avc444 on|off, keepalive <min|off>
+  msg <id|all> <text>             message box in a session
+  lockout [<attempts> <lock-min> <reset-min>]   account lockout policy (0 attempts = off)
+  rdpusers [add|remove <name>]    members of Remote Desktop Users
+  licensing                       RDS licensing state (Windows Server)
   service install|uninstall|start|stop|status
   help";
 
@@ -107,7 +119,31 @@ fn exec(args: &[String]) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&d)?);
             }
         }
+        ["rdp", "restart"] => ok(Request::RestartRdp)?,
+        ["rdp", "extras"] => print_extras()?,
+        ["rdp", "set", field, value @ ..] => set_extra(field, &value.join(" "))?,
         ["rdp", rest @ ..] => rdp(rest)?,
+        ["msg", target, text @ ..] if !text.is_empty() => {
+            let id = if *target == "all" { None } else { Some(target.parse().context("session id must be a number or 'all'")?) };
+            ok(Request::SendMessage { id, text: text.join(" ") })?
+        }
+        ["lockout", rest @ ..] => lockout(rest)?,
+        ["rdpusers", rest @ ..] => {
+            let req = match rest {
+                [] => Request::RdpUsers,
+                ["add", name @ ..] if !name.is_empty() => Request::AddRdpUser { name: name.join(" ") },
+                ["remove", name @ ..] if !name.is_empty() => Request::RemoveRdpUser { name: name.join(" ") },
+                _ => bail!("usage: rdpusers [add|remove <name>]"),
+            };
+            if let Response::RdpUsers(list) = call_ok(&req)? {
+                list.iter().for_each(|u| println!("{u}"));
+            }
+        }
+        ["licensing"] => {
+            if let Response::Licensing(l) = call_ok(&Request::Licensing)? {
+                println!("{l:#?}");
+            }
+        }
         ["service", cmd] => match *cmd {
             "install" => {
                 service::install()?;
@@ -236,6 +272,78 @@ fn rdp(rest: &[&str]) -> Result<()> {
             ),
             None => println!("No change."),
         }
+    }
+    Ok(())
+}
+
+fn print_extras() -> Result<()> {
+    let Response::RdpExtras(v) = call_ok(&Request::RdpExtras)? else { bail!("unexpected reply") };
+    println!("{:#?}", v.extras);
+    if !v.policy.is_empty() {
+        println!("set by Group Policy: {}", v.policy.join(", "));
+    }
+    Ok(())
+}
+
+fn set_extra(field: &str, value: &str) -> Result<()> {
+    use rdpguard_core::rdpextras::ShadowMode;
+    let Response::RdpExtras(v) = call_ok(&Request::RdpExtras)? else { bail!("unexpected reply") };
+    let mut e = v.extras;
+    let on = || match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => bail!("expected on|off"),
+    };
+    let minutes = || -> Result<Option<u32>> {
+        if value == "off" { Ok(None) } else { Ok(Some(value.parse().context("expected minutes or off")?)) }
+    };
+    match field {
+        "idle" => e.idle_limit_min = minutes()?,
+        "disconnected" => e.disconnected_limit_min = minutes()?,
+        "session" => e.session_limit_min = minutes()?,
+        "end-on-limit" => e.end_on_limit = on()?,
+        "single-session" => e.single_session_per_user = on()?,
+        "max-connections" => e.max_connections = minutes()?,
+        "shadow" => {
+            e.shadow = match value {
+                "off" => ShadowMode::Disabled,
+                "control" => ShadowMode::ControlWithConsent,
+                "control-silent" => ShadowMode::ControlWithoutConsent,
+                "view" => ShadowMode::ViewWithConsent,
+                "view-silent" => ShadowMode::ViewWithoutConsent,
+                _ => bail!("shadow off|control|control-silent|view|view-silent"),
+            }
+        }
+        "clipboard" => e.clipboard = on()?,
+        "drives" => e.drives = on()?,
+        "printers" => e.printers = on()?,
+        "audio" => e.audio = on()?,
+        "mic" => e.audio_capture = on()?,
+        "com" => e.com_ports = on()?,
+        "pnp" => e.pnp = on()?,
+        "program" => e.initial_program = (value != "off").then(|| value.to_string()),
+        "hide-last-user" => e.hide_last_user = on()?,
+        "udp" => e.udp = on()?,
+        "avc444" => e.avc444 = on()?,
+        "keepalive" => e.keep_alive_min = minutes()?,
+        _ => bail!("unknown field '{field}' — run `rdpguard help`"),
+    }
+    ok(Request::SetRdpExtras(e))
+}
+
+fn lockout(rest: &[&str]) -> Result<()> {
+    let req = match rest {
+        [] => Request::Lockout,
+        [t, d, w] => Request::SetLockout(rdpguard_core::accounts::LockoutPolicy {
+            threshold: t.parse().context("attempts must be a number")?,
+            duration_min: d.parse().context("lock minutes must be a number")?,
+            window_min: w.parse().context("reset minutes must be a number")?,
+        }),
+        _ => bail!("usage: lockout [<attempts> <lock-min> <reset-min>]"),
+    };
+    if let Response::Lockout(p) = call_ok(&req)? {
+        let lock = if p.duration_min == 0 { "until unlocked".to_string() } else { format!("{} min", p.duration_min) };
+        println!("attempts: {}   lockout: {lock}   counter reset: {} min", p.threshold, p.window_min);
     }
     Ok(())
 }

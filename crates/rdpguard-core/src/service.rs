@@ -262,6 +262,31 @@ fn handle_inner(req: Request) -> Result<Response> {
         Request::Logs { lines } => Response::Logs(crate::log::tail(lines.min(2000))),
         Request::RdpConfig => Response::RdpConfig(crate::rdpconfig::view()),
         Request::SetRdpConfig(c) => Response::RdpConfig(crate::rdpconfig::set(c)?),
+        Request::RdpExtras => Response::RdpExtras(crate::rdpextras::view()),
+        Request::SetRdpExtras(e) => Response::RdpExtras(crate::rdpextras::set(e)?),
+        Request::Lockout => Response::Lockout(crate::accounts::lockout()?),
+        Request::SetLockout(p) => Response::Lockout(crate::accounts::set_lockout(p)?),
+        Request::RdpUsers => Response::RdpUsers(crate::accounts::rdp_users()?),
+        Request::AddRdpUser { name } => Response::RdpUsers(crate::accounts::add_rdp_user(&name)?),
+        Request::RemoveRdpUser { name } => Response::RdpUsers(crate::accounts::remove_rdp_user(&name)?),
+        Request::SendMessage { id, text } => {
+            let ids: Vec<u32> = match id {
+                Some(id) => vec![id],
+                None => sessions::list()?.into_iter().filter(|s| !s.user.is_empty()).map(|s| s.id).collect(),
+            };
+            if ids.is_empty() {
+                bail!("No signed-in sessions to send to.");
+            }
+            for id in ids {
+                sessions::send_message(id, &text)?;
+            }
+            Response::Ok
+        }
+        Request::RestartRdp => {
+            restart_rdp_service()?;
+            Response::Ok
+        }
+        Request::Licensing => Response::Licensing(crate::rdpextras::licensing()),
         Request::ConfirmRdpConfig => {
             if !crate::rdpconfig::confirm()? {
                 bail!("No RDP settings change is waiting for confirmation.");

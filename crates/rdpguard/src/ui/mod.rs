@@ -19,6 +19,7 @@ mod home;
 mod lists;
 mod logs;
 mod rdp;
+mod rdp_extras;
 mod sessions;
 mod settings;
 mod tray;

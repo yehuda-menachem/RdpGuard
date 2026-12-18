@@ -31,6 +31,10 @@ pub fn settings() -> PathBuf {
 pub fn scope_state() -> PathBuf {
     root().join("scope-state.json")
 }
+/// Policy value names RdpGuard itself wrote (so they are not shown as Group Policy).
+pub fn owned_policy() -> PathBuf {
+    root().join("OwnedPolicy.json")
+}
 pub fn rdp_pending() -> PathBuf {
     root().join("RdpPending.json")
 }

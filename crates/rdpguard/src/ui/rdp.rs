@@ -16,6 +16,7 @@ pub struct Rdp {
     port: Entity<TextInput>,
     busy: bool,
     was_visible: bool,
+    extras: Entity<super::rdp_extras::RdpExtrasPanel>,
 }
 
 impl Rdp {
@@ -36,7 +37,8 @@ impl Rdp {
             i
         });
         cx.observe(&port, |_, _, cx| cx.notify()).detach();
-        Rdp { store, view: None, error: None, port, busy: false, was_visible: false }
+        let extras = cx.new(super::rdp_extras::RdpExtrasPanel::new);
+        Rdp { store, view: None, error: None, port, busy: false, was_visible: false, extras }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -278,7 +280,8 @@ impl Render for Rdp {
             .gap(px(th::S_16))
             .children(policy_note)
             .child(kit::enter("rdp-connection", connection, 160, 6.))
-            .child(kit::enter("rdp-security-card", security_card, 220, 6.));
+            .child(kit::enter("rdp-security-card", security_card, 220, 6.))
+            .child(self.extras.clone());
         kit::page("rdp-page", title, None, body)
     }
 }

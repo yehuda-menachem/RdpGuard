@@ -162,6 +162,36 @@ pub(crate) fn read_hklm_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     rc.is_ok().then_some(data)
 }
 
+/// Show a message box in session `id` (not waiting for an answer). Text up to 1000 characters.
+pub fn send_message(id: u32, text: &str) -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MESSAGEBOX_RESULT};
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 1000 {
+        anyhow::bail!("The message must be 1 to 1000 characters.");
+    }
+    let title: Vec<u16> = "RdpGuard".encode_utf16().collect();
+    let body: Vec<u16> = text.encode_utf16().collect();
+    let mut response = MESSAGEBOX_RESULT::default();
+    // SAFETY: title/body are live UTF-16 buffers; lengths are in bytes as the API expects.
+    unsafe {
+        windows::Win32::System::RemoteDesktop::WTSSendMessageW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            id,
+            windows::core::PCWSTR(title.as_ptr()),
+            (title.len() * 2) as u32,
+            windows::core::PCWSTR(body.as_ptr()),
+            (body.len() * 2) as u32,
+            MB_OK | MB_ICONINFORMATION,
+            0,
+            &mut response,
+            false,
+        )
+    }
+    .with_context(|| format!("sending a message to session {id}"))?;
+    crate::info!("Sent a message to session {id}");
+    Ok(())
+}
+
 /// fDenyTSConnections == 0 → Remote Desktop enabled. None = unreadable.
 pub fn rdp_enabled() -> Option<bool> {
     read_hklm_dword(TS_KEY, w!("fDenyTSConnections")).map(|v| v == 0)

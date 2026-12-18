@@ -4,7 +4,9 @@
 use chrono::{Duration, Utc};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::*;
+use rdpguard_core::accounts::LockoutPolicy;
 use rdpguard_core::rdpconfig::{Encryption, RdpConfig, RdpConfigView, SecurityLayer};
+use rdpguard_core::rdpextras::{Licensing, RdpExtras, RdpExtrasView, ShadowMode};
 use std::sync::{LazyLock, Mutex};
 
 pub fn enabled() -> bool {
@@ -20,6 +22,9 @@ struct Fake {
     lockdown: bool,
     rdp_config: RdpConfig,
     rdp_pending: Option<chrono::DateTime<Utc>>,
+    extras: RdpExtras,
+    lockout: LockoutPolicy,
+    rdp_users: Vec<String>,
 }
 
 static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
@@ -60,6 +65,29 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
         },
         // RDPGUARD_DEMO_PENDING=1 starts with a change waiting for confirmation.
         rdp_pending: std::env::var_os("RDPGUARD_DEMO_PENDING").map(|_| now + Duration::seconds(150)),
+        extras: RdpExtras {
+            idle_limit_min: Some(60),
+            disconnected_limit_min: Some(240),
+            session_limit_min: None,
+            end_on_limit: false,
+            single_session_per_user: true,
+            max_connections: None,
+            shadow: ShadowMode::ControlWithConsent,
+            clipboard: true,
+            drives: false,
+            printers: true,
+            audio: true,
+            audio_capture: false,
+            com_ports: false,
+            pnp: false,
+            initial_program: None,
+            hide_last_user: true,
+            udp: true,
+            avc444: false,
+            keep_alive_min: Some(1),
+        },
+        lockout: LockoutPolicy { threshold: 10, duration_min: 15, window_min: 15 },
+        rdp_users: vec!["PC\\backup-admin".into(), "PC\\support".into()],
     })
 });
 
@@ -197,6 +225,36 @@ pub fn handle(req: Request) -> Result<Response, String> {
             f.rdp_pending = None;
             Response::Ok
         }
+        Request::RdpExtras => Response::RdpExtras(RdpExtrasView { extras: f.extras.clone(), policy: vec![], is_server: true }),
+        Request::SetRdpExtras(e) => {
+            f.extras = e;
+            Response::RdpExtras(RdpExtrasView { extras: f.extras.clone(), policy: vec![], is_server: true })
+        }
+        Request::Lockout => Response::Lockout(f.lockout),
+        Request::SetLockout(p) => {
+            if p.threshold > 0 && p.duration_min != 0 && p.duration_min < p.window_min {
+                return Err("The lockout duration must be at least the counter reset time.".into());
+            }
+            f.lockout = p;
+            Response::Lockout(p)
+        }
+        Request::RdpUsers => Response::RdpUsers(f.rdp_users.clone()),
+        Request::AddRdpUser { name } => {
+            f.rdp_users.push(format!("PC\\{}", name.trim()));
+            Response::RdpUsers(f.rdp_users.clone())
+        }
+        Request::RemoveRdpUser { name } => {
+            f.rdp_users.retain(|u| *u != name);
+            Response::RdpUsers(f.rdp_users.clone())
+        }
+        Request::SendMessage { .. } | Request::RestartRdp => Response::Ok,
+        Request::Licensing => Response::Licensing(Licensing {
+            is_server: true,
+            session_host: Some(false),
+            licensing_type: Some(5),
+            grace_days: None,
+            note: None,
+        }),
         Request::Logs { .. } => Response::Logs(vec![
             "2026-12-17 14:02:11.120 [INFO] Service starting (v1.0.0)".into(),
             "2026-12-17 14:02:11.480 [INFO] Restored persisted RDP scope".into(),

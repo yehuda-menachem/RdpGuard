@@ -36,6 +36,18 @@ pub enum Request {
     /// Apply RDP listener settings provisionally; they revert unless confirmed in time.
     SetRdpConfig(crate::rdpconfig::RdpConfig),
     ConfirmRdpConfig,
+    RdpExtras,
+    SetRdpExtras(crate::rdpextras::RdpExtras),
+    Lockout,
+    SetLockout(crate::accounts::LockoutPolicy),
+    RdpUsers,
+    AddRdpUser { name: String },
+    RemoveRdpUser { name: String },
+    /// Message box in one session, or in every session with a signed-in user (`id: None`).
+    SendMessage { id: Option<u32>, text: String },
+    /// Restart Remote Desktop Services (drops current connections).
+    RestartRdp,
+    Licensing,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +64,10 @@ pub enum Response {
     Bans(Vec<Ban>),
     Logs(Vec<String>),
     RdpConfig(crate::rdpconfig::RdpConfigView),
+    RdpExtras(crate::rdpextras::RdpExtrasView),
+    Lockout(crate::accounts::LockoutPolicy),
+    RdpUsers(Vec<String>),
+    Licensing(crate::rdpextras::Licensing),
 }
 
 /// Send one request to the service and wait for its reply.
