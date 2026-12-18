@@ -144,7 +144,7 @@ pub fn logoff(id: u32) -> Result<()> {
         .with_context(|| format!("WTSLogoffSession({id}) failed"))
 }
 
-fn read_hklm_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+pub(crate) fn read_hklm_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     let mut data = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: subkey/value are static NUL-terminated wide strings; data/size point to live locals of matching size.

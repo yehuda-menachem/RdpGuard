@@ -25,6 +25,13 @@ USAGE: rdpguard <command> [args]   (run from an elevated terminal)
   bans | ban <ip> | unban <ip>
   logs [n]
   diag                            firewall diagnostics
+  rdp                             RDP listener settings
+  rdp on|off
+  rdp port <n>                    restarts Remote Desktop Services (connections drop)
+  rdp nla on|off
+  rdp security rdp|negotiate|tls
+  rdp encryption low|client|high|fips
+  rdp confirm                     keep a change; unconfirmed changes revert after 3 minutes
   service install|uninstall|start|stop|status
   help";
 
@@ -100,6 +107,7 @@ fn exec(args: &[String]) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&d)?);
             }
         }
+        ["rdp", rest @ ..] => rdp(rest)?,
         ["service", cmd] => match *cmd {
             "install" => {
                 service::install()?;
@@ -167,6 +175,67 @@ fn print_status() -> Result<()> {
     }
     if let Some(e) = s.error {
         println!("error: {e}");
+    }
+    Ok(())
+}
+
+fn rdp(rest: &[&str]) -> Result<()> {
+    use rdpguard_core::rdpconfig::{Encryption, SecurityLayer};
+    if rest == ["confirm"] {
+        return ok(Request::ConfirmRdpConfig);
+    }
+    let Response::RdpConfig(v) = call_ok(&Request::RdpConfig)? else { bail!("unexpected reply") };
+    let mut c = v.config;
+    let on = |s: &str| match s {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => bail!("expected on|off"),
+    };
+    match rest {
+        [] => {
+            println!("enabled:    {}\nport:       {}\nnla:        {}\nsecurity:   {:?}\nencryption: {:?}", c.enabled, c.port, c.nla, c.security, c.encryption);
+            if !v.policy.is_empty() {
+                println!("set by Group Policy: {}", v.policy.join(", "));
+            }
+            if let Some(t) = v.pending_until {
+                println!("UNCONFIRMED: reverts at {} unless you run `rdpguard rdp confirm`", t.with_timezone(&chrono::Local).format("%T"));
+            }
+            return Ok(());
+        }
+        [s @ ("on" | "off")] => c.enabled = on(s)?,
+        ["port", p] => c.port = p.parse().context("port must be 1-65535")?,
+        ["nla", s] => c.nla = on(s)?,
+        ["security", s] => {
+            c.security = match *s {
+                "rdp" => SecurityLayer::Rdp,
+                "negotiate" => SecurityLayer::Negotiate,
+                "tls" => SecurityLayer::Tls,
+                _ => bail!("security rdp|negotiate|tls"),
+            }
+        }
+        ["encryption", s] => {
+            c.encryption = match *s {
+                "low" => Encryption::Low,
+                "client" => Encryption::ClientCompatible,
+                "high" => Encryption::High,
+                "fips" => Encryption::Fips,
+                _ => bail!("encryption low|client|high|fips"),
+            }
+        }
+        _ => bail!("unknown rdp command — run `rdpguard help`"),
+    }
+    if c == v.config {
+        println!("No change.");
+        return Ok(());
+    }
+    if let Response::RdpConfig(v) = call_ok(&Request::SetRdpConfig(c))? {
+        match v.pending_until {
+            Some(t) => println!(
+                "Applied. Run `rdpguard rdp confirm` before {} or it reverts.",
+                t.with_timezone(&chrono::Local).format("%T")
+            ),
+            None => println!("No change."),
+        }
     }
     Ok(())
 }

@@ -268,8 +268,7 @@ impl Home {
         let selected = self.scope;
         let tiles = Scope::ALL.map(|s| {
             let active = s == selected;
-            col()
-                .id(SharedString::from(format!("scope-{s:?}")))
+            kit::tabbable(col().id(SharedString::from(format!("scope-{s:?}"))))
                 .flex_1()
                 .min_w(px(150.))
                 .gap(px(2.))

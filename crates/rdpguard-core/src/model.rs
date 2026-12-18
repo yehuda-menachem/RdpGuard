@@ -250,4 +250,7 @@ pub struct Status {
     pub default_scope: Scope,
     pub active_bans: usize,
     pub error: Option<String>,
+    /// An RDP settings change reverts at this time unless confirmed.
+    #[serde(default)]
+    pub rdp_pending_until: Option<DateTime<Utc>>,
 }

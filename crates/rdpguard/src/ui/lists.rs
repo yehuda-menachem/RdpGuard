@@ -350,8 +350,7 @@ impl Lists {
 /// Quiet "Remove" that turns danger on hover, so the destructive meaning shows before the click.
 /// (kit's Subtle variant already sets a hover style, and gpui allows only one.)
 fn remove_button(id: SharedString) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    kit::tabbable(kit::ring_border(div().id(id)))
         .h(px(26.))
         .px(px(th::S_8))
         .flex()

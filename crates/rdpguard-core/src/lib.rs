@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod log;
 pub mod model;
 pub mod paths;
+pub mod rdpconfig;
 pub mod service;
 pub mod sessions;
 pub mod store;

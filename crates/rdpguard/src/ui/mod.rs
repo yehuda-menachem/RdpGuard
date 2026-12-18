@@ -18,12 +18,13 @@ mod gate;
 mod home;
 mod lists;
 mod logs;
+mod rdp;
 mod sessions;
 mod settings;
 mod tray;
 
 use gpui::{
-    AnyView, App, Bounds, Context, Entity, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    AnyView, App, Bounds, Context, Entity, FocusHandle, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use rdpguard_core::ipc::{Request, Response};
@@ -56,6 +57,7 @@ pub enum Page {
     Home,
     Lists,
     Sessions,
+    Rdp,
     Bans,
     Settings,
     Diagnostics,
@@ -97,6 +99,8 @@ pub struct Store {
     pub settings: Option<Settings>,
     pub toasts: Vec<Toast>,
     pub dialog: Option<Dialog>,
+    /// Bumped by every `confirm`, so a dialog opened from another dialog's OK is noticed as new.
+    pub dialog_seq: u64,
     /// The installed service runs a different build than this exe (see `service::binary_outdated`).
     pub service_outdated: bool,
     /// An update of the service binary is in progress.
@@ -136,6 +140,7 @@ pub fn confirm(
 ) {
     store(cx).update(cx, |s, cx| {
         s.dialog = Some(Dialog { title, body, ok_label, danger, on_ok: Box::new(on_ok) });
+        s.dialog_seq += 1;
         cx.notify();
     });
 }
@@ -329,11 +334,21 @@ struct Root {
     home: Entity<home::Home>,
     lists: Entity<lists::Lists>,
     sessions: Entity<sessions::Sessions>,
+    rdp: Entity<rdp::Rdp>,
     bans: Entity<bans::Bans>,
     settings: Entity<settings::SettingsPage>,
     diag: Entity<diag::Diag>,
     logs: Entity<logs::Logs>,
     gate: Entity<gate::Gate>,
+    /// The root's own focus (not a tab stop): where keyboard focus rests when no control has it, so
+    /// Tab / Shift+Tab always have a dispatch path.
+    focus: FocusHandle,
+    /// Focus handles of the confirm dialog's buttons, and where focus was before it opened.
+    dlg_ok: FocusHandle,
+    dlg_cancel: FocusHandle,
+    dialog_open: bool,
+    dialog_seq: u64,
+    focus_before_dialog: Option<FocusHandle>,
 }
 
 impl Root {
@@ -344,11 +359,18 @@ impl Root {
             home: cx.new(home::Home::new),
             lists: cx.new(lists::Lists::new),
             sessions: cx.new(sessions::Sessions::new),
+            rdp: cx.new(rdp::Rdp::new),
             bans: cx.new(bans::Bans::new),
             settings: cx.new(settings::SettingsPage::new),
             diag: cx.new(diag::Diag::new),
             logs: cx.new(logs::Logs::new),
             gate: cx.new(gate::Gate::new),
+            focus: cx.focus_handle(),
+            dlg_ok: cx.focus_handle().tab_stop(true),
+            dlg_cancel: cx.focus_handle().tab_stop(true),
+            dialog_open: false,
+            dialog_seq: 0,
+            focus_before_dialog: None,
             store,
         }
     }
@@ -358,6 +380,7 @@ impl Root {
             Page::Home => self.home.clone().into(),
             Page::Lists => self.lists.clone().into(),
             Page::Sessions => self.sessions.clone().into(),
+            Page::Rdp => self.rdp.clone().into(),
             Page::Bans => self.bans.clone().into(),
             Page::Settings => self.settings.clone().into(),
             Page::Diagnostics => self.diag.clone().into(),
@@ -366,11 +389,12 @@ impl Root {
     }
 }
 
-pub fn nav_items() -> [(Page, SharedString); 7] {
+pub fn nav_items() -> [(Page, SharedString); 8] {
     [
         (Page::Home, t("ראשי", "Home")),
         (Page::Lists, t("רשימות", "Lists")),
         (Page::Sessions, t("סשנים", "Sessions")),
+        (Page::Rdp, t("שרת RDP", "RDP server")),
         (Page::Bans, t("חסימות", "Bans")),
         (Page::Settings, t("הגדרות", "Settings")),
         (Page::Diagnostics, t("דיאגנוסטיקה", "Diagnostics")),
@@ -379,13 +403,33 @@ pub fn nav_items() -> [(Page, SharedString); 7] {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Focus on nothing, or on a control that is gone (a removed row, the other page): rest on the root.
+        // Checked first: it reads the last frame, where a just-focused dialog button is not drawn yet.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        // A dialog that just opened takes focus on its safe choice (Cancel); closing it gives focus back.
+        // A dialog chained from another one's OK (same open state, new seq) gets Cancel again too.
+        let (open, seq) = { let s = self.store.read(cx); (s.dialog.is_some(), s.dialog_seq) };
+        if open != self.dialog_open || (open && seq != self.dialog_seq) {
+            if open && !self.dialog_open {
+                self.focus_before_dialog = window.focused(cx);
+            }
+            if open {
+                window.focus(&self.dlg_cancel, cx);
+            } else if let Some(h) = self.focus_before_dialog.take() {
+                window.focus(&h, cx);
+            }
+            self.dialog_open = open;
+            self.dialog_seq = seq;
+        }
         let s = self.store.read(cx);
         let running = s.service == ServiceStatus::Running;
         let page = s.page;
         let bans = s.status.as_ref().map(|st| st.active_bans).unwrap_or(0);
         let toasts = kit::toasts(s);
-        let dialog = kit::dialog(s);
+        let dialog = kit::dialog(s, &self.dlg_ok, &self.dlg_cancel);
         let body: AnyView = if running { self.page_view(page) } else { self.gate.clone().into() };
         let legacy_bar = (!s.legacy.is_empty()).then(|| {
             div().p(px(theme::S_16)).pb(px(0.)).child(
@@ -401,6 +445,28 @@ impl Render for Root {
                     )),
                 )
                 .child(div().flex_none().child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx)))),
+            )
+        });
+        let pending_bar = s.status.as_ref().and_then(|st| st.rdp_pending_until).filter(|_| running).map(|until| {
+            let at = until.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+            div().p(px(theme::S_16)).pb(px(0.)).child(
+                kit::banner(
+                    kit::Tone::Warn,
+                    t("שינוי בהגדרות ה-RDP ממתין לאישור", "An RDP settings change is waiting for confirmation"),
+                    Some(t(
+                        format!("אם לא תאשר עד {at}, ההגדרות הקודמות יחזרו אוטומטית. אשר רק אחרי שווידאת שאפשר להתחבר."),
+                        format!("Unless you confirm by {at}, the previous settings come back on their own. Confirm only after checking you can connect."),
+                    )),
+                )
+                .child(div().flex_none().child(kit::button("rdp-confirm", t("אשר את השינוי", "Confirm the change"), kit::Variant::Primary).on_click(|_, _, cx| {
+                    call(cx, Request::ConfirmRdpConfig, |r, cx| {
+                        match r {
+                            Ok(_) => toast(cx, t("ההגדרות נשמרו.", "Settings kept."), ToastKind::Ok),
+                            Err(e) => toast(cx, e, ToastKind::Error),
+                        }
+                        refresh(cx);
+                    });
+                }))),
             )
         });
         let update_bar = (running && s.service_outdated).then(|| {
@@ -425,6 +491,9 @@ impl Render for Root {
             )
         });
         div()
+            .track_focus(&self.focus)
+            .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
             .size_full()
             .relative()
             .bg(theme::frame())
@@ -450,6 +519,7 @@ impl Render for Root {
                             .flex_col()
                             .children(legacy_bar)
                             .children(update_bar)
+                            .children(pending_bar)
                             // A new page (or the gate) eases in, so the switch reads as a switch.
                             .child(kit::enter(
                                 SharedString::from(format!("page-{page:?}-{running}")),
@@ -472,6 +542,7 @@ pub fn run() {
         let first_page = match std::env::var("RDPGUARD_PAGE").unwrap_or_default().as_str() {
             "lists" => Page::Lists,
             "sessions" => Page::Sessions,
+            "rdp" => Page::Rdp,
             "bans" => Page::Bans,
             "settings" => Page::Settings,
             "diag" => Page::Diagnostics,
@@ -486,12 +557,14 @@ pub fn run() {
             settings: None,
             toasts: Vec::new(),
             dialog: None,
+            dialog_seq: 0,
             service_outdated: false,
             updating: false,
             legacy: Vec::new(),
         });
         cx.set_global(StoreHandle(store));
         text_input::bind_keys(cx);
+        kit::bind_keys(cx);
         theme::follow_system();
 
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
@@ -501,7 +574,11 @@ pub fn run() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
                     titlebar: Some(TitlebarOptions { title: Some("RdpGuard".into()), ..Default::default() }),
-                    window_background: WindowBackgroundAppearance::MicaBackdrop,
+                    window_background: if theme::mica_supported() {
+                        WindowBackgroundAppearance::MicaBackdrop
+                    } else {
+                        WindowBackgroundAppearance::Opaque
+                    },
                     ..Default::default()
                 },
                 |window, cx| {

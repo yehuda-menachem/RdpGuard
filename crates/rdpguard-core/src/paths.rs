@@ -31,21 +31,27 @@ pub fn settings() -> PathBuf {
 pub fn scope_state() -> PathBuf {
     root().join("scope-state.json")
 }
+pub fn rdp_pending() -> PathBuf {
+    root().join("RdpPending.json")
+}
 pub fn bans() -> PathBuf {
     root().join("Bans.json")
 }
 
 /// Lock the data root to SYSTEM + Administrators and drop the inherited %ProgramData% ACL (which lets
 /// any user create files there). These files drive the firewall, and the service exe lives here.
+/// The whole tree is reset, owner included: a non-admin who created a subfolder (e.g. `service`)
+/// before the first install would otherwise still own it and could swap the SYSTEM service binary.
 pub fn harden_root_acl() -> anyhow::Result<()> {
-    use windows::core::HSTRING;
+    use windows::core::{BOOL, HSTRING};
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, ProgressInvokeNever, TreeSetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT, TREE_SEC_INFO_RESET,
     };
     use windows::Win32::Security::{
-        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, SetFileSecurityW,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     };
 
     let root = root();
@@ -53,16 +59,34 @@ pub fn harden_root_acl() -> anyhow::Result<()> {
     // Owner Administrators; protected DACL; full control for SYSTEM and Administrators, inherited.
     let sddl = HSTRING::from("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: valid SDDL string; `sd` receives a LocalAlloc'd descriptor freed below.
+    // SAFETY: valid SDDL string; `sd` receives a LocalAlloc'd descriptor freed below. The owner SID
+    // and DACL pointers point into `sd` and are used only before it is freed.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None)?;
-        let r = SetFileSecurityW(
-            &HSTRING::from(root.as_os_str()),
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            sd,
-        );
+        let result = (|| -> anyhow::Result<()> {
+            let (mut owner, mut defaulted) = (PSID::default(), BOOL::default());
+            GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted)?;
+            let (mut present, mut dacl) = (BOOL::default(), std::ptr::null_mut::<ACL>());
+            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)?;
+            // RESET: every file and folder below gets this owner and only the inherited ACEs.
+            TreeSetNamedSecurityInfoW(
+                &HSTRING::from(root.as_os_str()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                Some(owner),
+                None,
+                Some(dacl),
+                None,
+                TREE_SEC_INFO_RESET,
+                None,
+                ProgressInvokeNever,
+                None,
+            )
+            .ok()?;
+            Ok(())
+        })();
         let _ = LocalFree(Some(HLOCAL(sd.0)));
-        r.ok()?;
+        result?;
     }
     Ok(())
 }

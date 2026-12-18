@@ -106,6 +106,9 @@ fn serve() {
 
     restore_on_startup();
     while !stopping() {
+        if let Err(e) = crate::rdpconfig::revert_if_expired() {
+            crate::error!("{e:#}");
+        }
         let ok = match tick() {
             Ok(()) => true,
             Err(e) => {
@@ -257,6 +260,14 @@ fn handle_inner(req: Request) -> Result<Response> {
             Response::Ok
         }
         Request::Logs { lines } => Response::Logs(crate::log::tail(lines.min(2000))),
+        Request::RdpConfig => Response::RdpConfig(crate::rdpconfig::view()),
+        Request::SetRdpConfig(c) => Response::RdpConfig(crate::rdpconfig::set(c)?),
+        Request::ConfirmRdpConfig => {
+            if !crate::rdpconfig::confirm()? {
+                bail!("No RDP settings change is waiting for confirmation.");
+            }
+            Response::Ok
+        }
     })
 }
 
@@ -274,6 +285,7 @@ fn status() -> Status {
         default_scope: store::settings().default_state,
         active_bans: store::bans().iter().filter(|b| b.until.is_none_or(|u| u > now)).count(),
         error,
+        rdp_pending_until: store::rdp_pending().map(|p| p.deadline),
     }
 }
 
@@ -407,6 +419,25 @@ fn diagnostics() -> Diagnostics {
 // Serializes ban-list read-modify-write + block-rule sync.
 static BANS: Mutex<()> = Mutex::new(());
 
+/// Upper bound on bans. One firewall rule carries them all, and Windows refuses a RemoteAddresses
+/// list past a few thousand entries, which would leave every new ban unapplied during a botnet run.
+const MAX_BANS: usize = 1000;
+
+/// Drop the oldest temporary bans until at most `max` remain. Permanent (manual) bans are kept.
+/// Returns how many were dropped.
+fn trim_bans(bans: &mut Vec<Ban>, max: usize) -> usize {
+    let mut dropped = 0;
+    while bans.len() > max {
+        let Some(oldest) = bans.iter().enumerate().filter(|(_, b)| b.until.is_some()).min_by_key(|(_, b)| b.banned_at).map(|(i, _)| i)
+        else {
+            break;
+        };
+        bans.remove(oldest);
+        dropped += 1;
+    }
+    dropped
+}
+
 fn is_protected(ip: &str) -> bool {
     validate::is_local_ip(ip) || store::white_list().iter().chain(store::always_on().iter()).any(|c| c.address.trim() == ip)
 }
@@ -425,6 +456,10 @@ fn ban(ip: &str, reason: &str, failures: u32, minutes: Option<u32>) -> Result<()
     let now = Utc::now();
     let until = minutes.filter(|m| *m > 0).map(|m| now + CDuration::minutes(m.into()));
     bans.push(Ban { ip: ip.into(), reason: reason.into(), banned_at: now, until, failures });
+    let dropped = trim_bans(&mut bans, MAX_BANS);
+    if dropped > 0 {
+        crate::warn!("Ban list is full ({MAX_BANS}); dropped the {dropped} oldest temporary ban(s)");
+    }
     store::set_bans(&bans)?;
     sync_block_rule(&bans)?;
     crate::warn!("Banned {ip} ({reason}, until {until:?})");
@@ -694,6 +729,32 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
+/// Restart Remote Desktop Services (TermService) so a new listener port takes effect. Its
+/// dependent UmRdpService is stopped first and started again after. Current RDP connections drop;
+/// their sessions stay and can be reconnected.
+pub fn restart_rdp_service() -> Result<()> {
+    let mgr = manager(ServiceManagerAccess::CONNECT)?;
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP;
+    let term = mgr.open_service("TermService", access).context("opening Remote Desktop Services (TermService)")?;
+    let um = mgr.open_service("UmRdpService", access).ok();
+    let um_was_running = um.as_ref().is_some_and(|s| s.query_status().is_ok_and(|q| q.current_state == ServiceState::Running));
+    for s in um.iter().chain(std::iter::once(&term)) {
+        if s.query_status()?.current_state != ServiceState::Stopped {
+            s.stop().context("stopping Remote Desktop Services")?;
+            wait_for(s, ServiceState::Stopped)?;
+        }
+    }
+    term.start::<&str>(&[]).context("starting Remote Desktop Services")?;
+    wait_for(&term, ServiceState::Running)?;
+    if let (Some(um), true) = (&um, um_was_running) {
+        if let Err(e) = um.start::<&str>(&[]) {
+            crate::warn!("UmRdpService did not start again: {e}");
+        }
+    }
+    crate::info!("Remote Desktop Services restarted");
+    Ok(())
+}
+
 pub fn stop() -> Result<()> {
     let s = manager(ServiceManagerAccess::CONNECT)?
         .open_service(crate::SERVICE_NAME, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
@@ -842,4 +903,26 @@ pub fn uninstall() -> Result<()> {
     }
     crate::info!("Service uninstalled");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ban(ip: &str, mins_ago: i64, permanent: bool) -> Ban {
+        let at = Utc::now() - CDuration::minutes(mins_ago);
+        Ban { ip: ip.into(), reason: String::new(), banned_at: at, until: (!permanent).then(|| at + CDuration::hours(1)), failures: 0 }
+    }
+
+    #[test]
+    fn trim_drops_oldest_temporary_first() {
+        let mut bans = vec![ban("1.1.1.1", 30, false), ban("2.2.2.2", 50, true), ban("3.3.3.3", 40, false), ban("4.4.4.4", 1, false)];
+        assert_eq!(trim_bans(&mut bans, 2), 2);
+        let ips: Vec<&str> = bans.iter().map(|b| b.ip.as_str()).collect();
+        assert_eq!(ips, ["2.2.2.2", "4.4.4.4"]);
+        // Only permanent bans left over the limit: kept.
+        let mut perm = vec![ban("5.5.5.5", 1, true), ban("6.6.6.6", 2, true)];
+        assert_eq!(trim_bans(&mut perm, 1), 0);
+        assert_eq!(perm.len(), 2);
+    }
 }

@@ -4,6 +4,7 @@
 use chrono::{Duration, Utc};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::*;
+use rdpguard_core::rdpconfig::{Encryption, RdpConfig, RdpConfigView, SecurityLayer};
 use std::sync::{LazyLock, Mutex};
 
 pub fn enabled() -> bool {
@@ -17,6 +18,8 @@ struct Fake {
     settings: Settings,
     bans: Vec<Ban>,
     lockdown: bool,
+    rdp_config: RdpConfig,
+    rdp_pending: Option<chrono::DateTime<Utc>>,
 }
 
 static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
@@ -48,6 +51,15 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
             Ban { ip: "185.220.101.3".into(), reason: "manual".into(), banned_at: now - Duration::days(1), until: None, failures: 0 },
         ],
         lockdown: false,
+        rdp_config: RdpConfig {
+            enabled: true,
+            port: 3389,
+            nla: true,
+            security: SecurityLayer::Negotiate,
+            encryption: Encryption::ClientCompatible,
+        },
+        // RDPGUARD_DEMO_PENDING=1 starts with a change waiting for confirmation.
+        rdp_pending: std::env::var_os("RDPGUARD_DEMO_PENDING").map(|_| now + Duration::seconds(150)),
     })
 });
 
@@ -74,6 +86,7 @@ pub fn handle(req: Request) -> Result<Response, String> {
             default_scope: f.settings.default_state,
             active_bans: f.bans.len(),
             error: None,
+            rdp_pending_until: f.rdp_pending,
         }),
         Request::Open { scope, minutes, start } => {
             if f.task.as_ref().is_some_and(|t| t.has_pending()) {
@@ -117,7 +130,7 @@ pub fn handle(req: Request) -> Result<Response, String> {
         }
         Request::Diagnostics => Response::Diagnostics(Diagnostics {
             state: rdp,
-            persisted_scope: Some("WhiteList".into()),
+            persisted_scope: Some("LocalComputersAndWhiteList".into()),
             local_range: f.settings.local_network_range.clone(),
             rules: vec![
                 RuleInfo {
@@ -163,6 +176,25 @@ pub fn handle(req: Request) -> Result<Response, String> {
         }
         Request::Unban { ip } => {
             f.bans.retain(|b| b.ip != ip);
+            Response::Ok
+        }
+        Request::RdpConfig => Response::RdpConfig(RdpConfigView {
+            config: f.rdp_config,
+            policy: vec![],
+            pending_until: f.rdp_pending,
+        }),
+        Request::SetRdpConfig(c) => {
+            if c.nla && c.security == SecurityLayer::Rdp {
+                return Err("NLA needs the Negotiate or TLS security layer.".into());
+            }
+            if c != f.rdp_config {
+                f.rdp_config = c;
+                f.rdp_pending = Some(Utc::now() + Duration::seconds(rdpguard_core::rdpconfig::CONFIRM_SECS));
+            }
+            Response::RdpConfig(RdpConfigView { config: f.rdp_config, policy: vec![], pending_until: f.rdp_pending })
+        }
+        Request::ConfirmRdpConfig => {
+            f.rdp_pending = None;
             Response::Ok
         }
         Request::Logs { .. } => Response::Logs(vec![

@@ -226,6 +226,23 @@ pub fn set_bans(bans: &[Ban]) -> Result<()> {
     save(&crate::paths::bans(), &bans)
 }
 
+// ---- unconfirmed RDP settings ----
+
+pub fn rdp_pending() -> Option<crate::rdpconfig::RdpPending> {
+    let _g = guard();
+    load(&crate::paths::rdp_pending())
+}
+pub fn set_rdp_pending(p: Option<&crate::rdpconfig::RdpPending>) -> Result<()> {
+    let _g = guard();
+    match p {
+        Some(p) => save(&crate::paths::rdp_pending(), p),
+        None => match std::fs::remove_file(crate::paths::rdp_pending()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

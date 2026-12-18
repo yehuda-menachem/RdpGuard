@@ -4,8 +4,9 @@
 use super::{Page, Store, ToastKind, is_rtl, nav_items, store, t, theme as th};
 use gpui::Context;
 use gpui::{
-    Animation, AnimationElement, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString,
-    Stateful, Window, div, ease_out_quint, prelude::*, pulsating_between, px,
+    Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle,
+    FontWeight, Hsla, KeyBinding, SharedString, Stateful, StyleRefinement, Window, actions, div, ease_out_quint, point,
+    prelude::*, pulsating_between, px,
 };
 use std::time::Duration;
 
@@ -43,6 +44,82 @@ pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> 
     )
 }
 
+// ---------------------------------------------------------------- keyboard
+//
+// Every control is a tab stop (`tabbable`), so Tab / Shift+Tab walk them in paint order: the nav,
+// then the page, then an open dialog. Enter and Space on a focused control are GPUI's own keyboard
+// click, so any `on_click` control works from the keyboard once it is tabbable.
+
+actions!(rdpguard, [FocusNext, FocusPrev, DialogConfirm, DialogCancel]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrev, None),
+        KeyBinding::new("enter", DialogConfirm, Some("Dialog")),
+        KeyBinding::new("escape", DialogCancel, Some("Dialog")),
+    ]);
+    // FocusNext/FocusPrev are handled on the root view (`Root::render`), which keeps focus inside it.
+}
+
+fn halo(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
+    BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(spread), inset }
+}
+
+/// The keyboard focus ring (only for keyboard focus: `focus_visible`): the control's 1 px border
+/// turns accent plus a 1 px inset line inside it, so a 2 px accent ring that also works on
+/// transparent controls. The control needs a border (`ring_border` for borderless ones).
+pub fn ring(s: StyleRefinement) -> StyleRefinement {
+    s.border_color(th::signal()).shadow(vec![halo(th::signal(), 1., true)])
+}
+
+/// Ring for accent/danger-filled buttons: a 2 px accent halo outside, a 1 px page-colored gap inside.
+/// (An outer halo only works under an opaque fill: under a transparent one it shows as a fill.)
+pub fn ring_on_fill(s: StyleRefinement) -> StyleRefinement {
+    s.shadow(vec![halo(th::signal(), 2., false), halo(th::ground(), 1., true)])
+}
+
+/// A transparent 1 px border for a borderless control, for `ring` to color.
+pub fn ring_border<E: Styled>(el: E) -> E {
+    el.border_1().border_color(gpui::transparent_black())
+}
+
+/// Make a clickable element a tab stop that shows the focus ring. Needs an `id` (its focus
+/// handle lives in the element's state) and a border.
+pub fn tabbable<E: InteractiveElement>(el: E) -> E {
+    el.tab_index(0).focus_visible(ring).on_focused_bounds(reveal)
+}
+
+thread_local! {
+    /// Scroll handle of each page, kept across renders, and the page drawn last (the current one).
+    static PAGE_SCROLL: std::cell::RefCell<(std::collections::HashMap<&'static str, gpui::ScrollHandle>, Option<gpui::ScrollHandle>)> =
+        Default::default();
+}
+
+/// Scroll the current page so a focused control that sits above or below its viewport comes into
+/// view (Tab onto an off-screen control). Controls outside the page horizontally (the sidebar) and
+/// ones already visible (a dialog over the page) leave the scroll alone.
+pub fn reveal(b: gpui::Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App) {
+    let Some(handle) = PAGE_SCROLL.with(|p| p.borrow().1.clone()) else { return };
+    let vp = handle.bounds();
+    if b.right() <= vp.left() || b.left() >= vp.right() {
+        return;
+    }
+    let margin = px(th::S_16);
+    let mut off = handle.offset();
+    if b.top() < vp.top() {
+        off.y += vp.top() - b.top() + margin;
+    } else if b.bottom() > vp.bottom() {
+        off.y -= b.bottom() - vp.bottom() + margin;
+    } else {
+        return;
+    }
+    off.y = off.y.min(px(0.)).max(-handle.max_offset().y);
+    handle.set_offset(off);
+    // Called during prepaint, where a plain refresh is cleared when the frame finishes.
+    window.on_next_frame(|w, _| w.refresh());
+}
+
 // ---------------------------------------------------------------- layout
 
 /// Horizontal flex that mirrors in RTL (first child on the right in Hebrew).
@@ -77,10 +154,17 @@ pub fn mono(text: impl Into<SharedString>) -> Div {
 
 /// A scrollable page: title row (title + optional actions on the end side) and a body column.
 pub fn page(id: &'static str, title: SharedString, actions: Option<AnyElement>, body: impl IntoElement) -> Stateful<Div> {
+    let scroll = PAGE_SCROLL.with(|p| {
+        let mut p = p.borrow_mut();
+        let h = p.0.entry(id).or_default().clone();
+        p.1 = Some(h.clone());
+        h
+    });
     div()
         .id(id)
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&scroll)
         .p(px(th::S_24))
         .child(
             div()
@@ -146,14 +230,17 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
         .text_size(px(th::FS_14))
         .cursor_pointer()
         .child(label);
+    let base = tabbable(base);
     match variant {
         Variant::Primary => base
+            .focus_visible(ring_on_fill)
             .bg(th::signal())
             .text_color(th::on_signal())
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(th::step(th::signal(), 0.06)))
             .active(|s| s.bg(th::step(th::signal(), -0.05))),
         Variant::Danger => base
+            .focus_visible(ring_on_fill)
             .bg(th::danger())
             .text_color(th::on_signal())
             .font_weight(FontWeight::SEMIBOLD)
@@ -165,7 +252,7 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
             .text_color(th::ink())
             .hover(|s| s.bg(th::wash()))
             .active(|s| s.bg(th::wash_strong())),
-        Variant::Subtle => base
+        Variant::Subtle => ring_border(base)
             .h(px(26.))
             .px(px(th::S_8))
             .rounded(px(th::R_4))
@@ -178,7 +265,7 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
 /// Destructive action that is available at rest but must not be the loudest thing on screen:
 /// danger-colored outline, filling with a danger wash on hover.
 pub fn danger_outline(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
-    div()
+    tabbable(div())
         .id(id)
         .h(px(32.))
         .px(px(th::S_16))
@@ -213,7 +300,7 @@ pub fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .child(knob);
     // The knob sits at the "on" end: right in LTR, left in RTL.
     let track = if on != is_rtl() { track.justify_end() } else { track.justify_start() };
-    div().id(id).cursor_pointer().child(track)
+    tabbable(ring_border(div().id(id).cursor_pointer().rounded_full().p(px(1.))).child(track))
 }
 
 /// A labelled switch row: label on the start side, switch on the end side.
@@ -244,8 +331,7 @@ pub fn segmented(
         .children(options.into_iter().enumerate().map(|(i, label)| {
             let active = i == selected;
             let f = on_select.clone();
-            div()
-                .id((id, i))
+            tabbable(ring_border(div().id((id, i))))
                 .h(px(28.))
                 .px(px(th::S_12))
                 .flex()
@@ -428,8 +514,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
         )
         .children(nav_items().into_iter().map(|(page, label)| {
             let active = page == current && running;
-            row()
-                .id(SharedString::from(format!("nav-{page:?}")))
+            tabbable(ring_border(row().id(SharedString::from(format!("nav-{page:?}")))))
                 .w_full()
                 .h(px(34.))
                 .px(px(th::S_12))
@@ -534,14 +619,41 @@ pub(super) fn toasts(s: &Store) -> Option<Div> {
     })))
 }
 
-pub(super) fn dialog(s: &Store) -> Option<Div> {
+fn dialog_confirm(window: &mut Window, cx: &mut App) {
+    let dialog = store(cx).update(cx, |s, cx| {
+        cx.notify();
+        s.dialog.take()
+    });
+    if let Some(dialog) = dialog {
+        (dialog.on_ok)(window, cx);
+    }
+}
+
+fn dialog_cancel(cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        s.dialog = None;
+        cx.notify();
+    })
+}
+
+/// The confirm dialog. `ok`/`cancel` are its buttons' focus handles: Root focuses `cancel` (the safe
+/// choice) when it opens; Tab cycles between the two only; Enter confirms, Esc cancels.
+pub(super) fn dialog(s: &Store, ok: &FocusHandle, cancel: &FocusHandle) -> Option<Div> {
     let d = s.dialog.as_ref()?;
+    let (ok2, cancel2) = (ok.clone(), cancel.clone());
+    let swap = move |window: &mut Window, cx: &mut App| {
+        let to = if ok2.is_focused(window) { &cancel2 } else { &ok2 };
+        window.focus(to, cx);
+    };
+    let swap = std::rc::Rc::new(swap);
+    let swap2 = swap.clone();
     let ok_variant = if d.danger { Variant::Danger } else { Variant::Primary };
     let veil = th::veil();
     Some(
         div()
             .absolute()
             .inset_0()
+            .occlude() // modal: the page under the veil takes no clicks
             .bg(gpui::transparent_black())
             .flex()
             .items_center()
@@ -566,6 +678,11 @@ pub(super) fn dialog(s: &Store) -> Option<Div> {
                     .flex()
                     .flex_col()
                     .gap(px(th::S_12))
+                    .key_context("Dialog")
+                    .on_action(|_: &DialogConfirm, window, cx| dialog_confirm(window, cx))
+                    .on_action(|_: &DialogCancel, _, cx| dialog_cancel(cx))
+                    .on_action(move |_: &FocusNext, window, cx| swap(window, cx))
+                    .on_action(move |_: &FocusPrev, window, cx| swap2(window, cx))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(row().child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(d.title.clone())))
                     .child(para(d.body.clone()))
@@ -573,22 +690,8 @@ pub(super) fn dialog(s: &Store) -> Option<Div> {
                         row()
                             .gap(px(th::S_8))
                             .pt(px(th::S_8))
-                            .child(button("dlg-ok", d.ok_label.clone(), ok_variant).on_click(|_, window, cx| {
-                                let st = store(cx);
-                                let dialog = st.update(cx, |s, cx| {
-                                    cx.notify();
-                                    s.dialog.take()
-                                });
-                                if let Some(dialog) = dialog {
-                                    (dialog.on_ok)(window, cx);
-                                }
-                            }))
-                            .child(button("dlg-cancel", t("ביטול", "Cancel"), Variant::Standard).on_click(|_, _, cx| {
-                                store(cx).update(cx, |s, cx| {
-                                    s.dialog = None;
-                                    cx.notify();
-                                })
-                            })),
+                            .child(button("dlg-ok", d.ok_label.clone(), ok_variant).track_focus(ok).on_click(|_, window, cx| dialog_confirm(window, cx)))
+                            .child(button("dlg-cancel", t("ביטול", "Cancel"), Variant::Standard).track_focus(cancel).on_click(|_, _, cx| dialog_cancel(cx))),
                     ),
                 180,
                 8.,

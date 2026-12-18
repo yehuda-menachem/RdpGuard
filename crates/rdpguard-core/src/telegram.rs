@@ -140,14 +140,15 @@ fn run(dispatch: Dispatch) {
             }
             let chat = msg.chat.id;
             let user = msg.from.as_ref().map(User::display).unwrap_or_default();
-            if !is_authorized(chat, &tg.allowed_chat_ids) {
+            let sender = msg.from.as_ref().map(|u| u.id);
+            if !is_authorized(chat, sender, &tg.allowed_chat_ids) {
                 crate::warn!("Telegram: unauthorized message from chat {chat} (user '{user}')");
                 let due = unauthorized_replies
                     .get(&chat)
                     .is_none_or(|t| t.elapsed() >= UNAUTHORIZED_REPLY_INTERVAL);
                 if due {
                     unauthorized_replies.insert(chat, Instant::now());
-                    reply(client, chat, &unauthorized_text(he, chat));
+                    reply(client, chat, &unauthorized_text(he, chat, sender));
                 }
                 continue;
             }
@@ -254,6 +255,8 @@ struct Chat {
 
 #[derive(Deserialize)]
 struct User {
+    #[serde(default)]
+    id: i64,
     username: Option<String>,
     first_name: Option<String>,
 }
@@ -338,11 +341,20 @@ fn truncate(text: &str) -> String {
     s
 }
 
-fn is_authorized(chat_id: i64, allowed: &[i64]) -> bool {
-    allowed.contains(&chat_id)
+/// A private chat (positive id) is the user. A group (negative id) must be allowed AND the sender's
+/// own user id must be allowed too, so not every member of an allowed group can drive the server.
+fn is_authorized(chat_id: i64, sender: Option<i64>, allowed: &[i64]) -> bool {
+    allowed.contains(&chat_id) && (chat_id > 0 || sender.is_some_and(|s| allowed.contains(&s)))
 }
 
-fn unauthorized_text(he: bool, chat_id: i64) -> String {
+fn unauthorized_text(he: bool, chat_id: i64, sender: Option<i64>) -> String {
+    if let (true, Some(user)) = (chat_id < 0, sender) {
+        return if he {
+            format!("אין הרשאה. בקבוצה צריך להוסיף בהגדרות RdpGuard גם את מזהה הקבוצה ({chat_id}) וגם את מזהה המשתמש שלך ({user}).")
+        } else {
+            format!("Not authorized. In a group, add both the group id ({chat_id}) and your user id ({user}) in RdpGuard Settings.")
+        };
+    }
     if he {
         format!("אין הרשאה. מזהה הצ'אט שלך הוא {chat_id} — הוסף אותו בהגדרות RdpGuard.")
     } else {
@@ -355,14 +367,15 @@ fn unauthorized_text(he: bool, chat_id: i64) -> String {
 #[cfg_attr(not(test), allow(dead_code))]
 fn process_message(
     chat_id: i64,
+    sender: Option<i64>,
     text: &str,
     allowed: &[i64],
     he: bool,
     now: DateTime<Local>,
     dispatch: &dyn Fn(Request) -> Response,
 ) -> String {
-    if !is_authorized(chat_id, allowed) {
-        return unauthorized_text(he, chat_id);
+    if !is_authorized(chat_id, sender, allowed) {
+        return unauthorized_text(he, chat_id, sender);
     }
     handle_text(text, he, now, dispatch)
 }
@@ -977,13 +990,19 @@ mod tests {
             *called.borrow_mut() = true;
             Response::Ok
         };
-        let reply = process_message(42, "/open all 30 confirm", &[1, 2], false, now(), &d);
+        let reply = process_message(42, Some(42), "/open all 30 confirm", &[1, 2], false, now(), &d);
         assert!(!*called.borrow());
         assert_eq!(reply, "Not authorized. Your chat id is 42 — add it in RdpGuard Settings.");
-        assert!(process_message(42, "/status", &[], true, now(), &d).contains("42"));
+        assert!(process_message(42, Some(42), "/status", &[], true, now(), &d).contains("42"));
         assert!(!*called.borrow());
+        // An allowed group, but the sender is not allowed: refused, and told both ids.
+        let reply = process_message(-100, Some(7), "/status", &[-100, 2], false, now(), &d);
+        assert!(!*called.borrow());
+        assert!(reply.contains("-100") && reply.contains('7'), "{reply}");
+        assert!(!is_authorized(-100, None, &[-100]));
+        assert!(is_authorized(-100, Some(2), &[-100, 2]));
 
-        let reply = process_message(2, "/lockdown confirm", &[1, 2], false, now(), &d);
+        let reply = process_message(2, Some(2), "/lockdown confirm", &[1, 2], false, now(), &d);
         assert!(*called.borrow());
         assert!(reply.contains("Lockdown"));
     }
@@ -1010,6 +1029,7 @@ mod tests {
             default_scope: Scope::CloseRdp,
             active_bans: 4,
             error: None,
+            rdp_pending_until: None,
         };
         let en = format_status(&status, false, base);
         assert!(en.contains("RdpGuard 1.2.3"), "{en}");
@@ -1074,7 +1094,7 @@ mod tests {
     #[test]
     fn hebrew_messages() {
         assert!(help_text(true).contains("פקודות"));
-        assert!(unauthorized_text(true, 7).contains("7"));
+        assert!(unauthorized_text(true, 7, Some(7)).contains("7"));
         assert_eq!(format_parse_error(&ParseError::NotCommand, true), "שלח /help לרשימת הפקודות.");
     }
 }

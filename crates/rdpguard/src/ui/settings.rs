@@ -405,8 +405,7 @@ impl SettingsPage {
             div().w(px(360.)).child(self.inputs.token.clone()).into_any_element()
         } else {
             // Plain flex, not `row()`: the masked value is a machine string and stays LTR in Hebrew.
-            div()
-                .id("tg-token-mask")
+            kit::tabbable(div().id("tg-token-mask"))
                 .w(px(360.))
                 .h(px(34.))
                 .px(px(10.))
@@ -477,8 +476,8 @@ impl SettingsPage {
             &self.inputs.chats,
             360.,
             Some(t(
-                "מספרים מופרדים בפסיקים. רק צ'אטים אלה יכולים לשלוט בבוט ולקבל התראות.",
-                "Comma-separated numbers. Only these chats may command the bot and receive alerts.",
+                "מספרים מופרדים בפסיקים. רק צ'אטים אלה יכולים לשלוט בבוט ולקבל התראות. בקבוצה צריך להוסיף גם את מזהה הקבוצה וגם את מזהה המשתמש של כל מי שמורשה לשלוט.",
+                "Comma-separated numbers. Only these chats may command the bot and receive alerts. For a group, add the group id and the user id of each person allowed to command it.",
             )),
             parse_chats(&chats).err(),
         ))
@@ -650,8 +649,7 @@ fn uninstall(cx: &mut App) {
 
 /// Selectable pill (default-state picker). The active one differs by fill, weight and a dot, not hue alone.
 fn chip(id: SharedString, label: SharedString, active: bool) -> Stateful<Div> {
-    row()
-        .id(id)
+    kit::tabbable(row().id(id))
         .h(px(32.))
         .px(px(th::S_12))
         .gap(px(6.))
@@ -669,8 +667,7 @@ fn chip(id: SharedString, label: SharedString, active: bool) -> Stateful<Div> {
 
 /// Outline destructive button: quiet at rest, fills red on hover.
 fn danger_button(id: &'static str, label: SharedString) -> Stateful<Div> {
-    div()
-        .id(id)
+    kit::tabbable(div().id(id))
         .flex_none()
         .h(px(32.))
         .px(px(th::S_16))

@@ -75,6 +75,32 @@ fn split(remote: &str) -> Vec<&str> {
 }
 
 /// Some(v) when every rule agrees, None when mixed.
+/// The forms Windows may store a local range in: as typed, a prefix turned into a dotted mask (also
+/// on the network address), and a single address as a host entry. Matched as whole list entries,
+/// never as substrings ("10.1.1.1" must not match "10.1.1.10").
+fn range_forms(range: &str) -> Vec<String> {
+    use std::net::Ipv4Addr;
+    let r = range.trim();
+    let mut out = vec![r.to_string()];
+    if let Some((ip, suffix)) = r.split_once('/') {
+        let mask = match suffix.parse::<u8>() {
+            Ok(p) if p <= 32 => Some(Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(p)).unwrap_or(0))),
+            _ => suffix.parse::<Ipv4Addr>().ok(),
+        };
+        if let (Ok(ip), Some(m)) = (ip.parse::<Ipv4Addr>(), mask) {
+            out.push(format!("{ip}/{m}"));
+            out.push(format!("{}/{m}", Ipv4Addr::from(u32::from(ip) & u32::from(m))));
+        }
+    } else if !r.contains('-') {
+        out.push(format!("{r}{HOST_MASK}"));
+    }
+    out
+}
+
+fn has_range(remote: &str, forms: &[String]) -> bool {
+    split(remote).iter().any(|e| forms.iter().any(|f| f == e))
+}
+
 fn consistent(rules: &[RuleView], cond: impl Fn(&RuleView) -> bool) -> Option<bool> {
     let any_true = rules.iter().any(&cond);
     let any_false = rules.iter().any(|r| !cond(r));
@@ -112,11 +138,11 @@ pub fn compute_state(rules: &[RuleView], white: &[Client], always_on: &[Client],
         move |r: &RuleView| r.remote == "*" || expected.iter().all(|e| split(&r.remote).contains(&e.as_str()))
     };
     st.open_for_all = consistent(rules, |r| r.remote == "*");
-    st.open_for_local = consistent(rules, |r| r.remote == "*" || r.remote.contains(local_range));
+    let local = range_forms(local_range);
+    st.open_for_local = consistent(rules, |r| r.remote == "*" || has_range(&r.remote, &local));
     st.open_for_whitelist = if white.is_empty() { None } else { consistent(rules, contains_all(&white)) };
-    let mut wl_and_local = white.clone();
-    wl_and_local.push(local_range.to_string());
-    st.open_for_local_and_whitelist = consistent(rules, contains_all(&wl_and_local));
+    let has_white = contains_all(&white);
+    st.open_for_local_and_whitelist = consistent(rules, |r| r.remote == "*" || (has_white(r) && has_range(&r.remote, &local)));
     st.open_for_always_on = if always.is_empty() { None } else { consistent(rules, contains_all(&always)) };
     st
 }
@@ -177,6 +203,11 @@ fn is_rdp_rule(rule: &INetFwRule, port: u16) -> bool {
     // SAFETY: read-only property getters on a valid rule.
     unsafe {
         if rule.Direction().ok() != Some(NET_FW_RULE_DIR_IN) {
+            return false;
+        }
+        // Only allow rules: a user's own block rule on the RDP port must never be enabled and given
+        // the allow scope (that would block the very addresses meant to get in).
+        if rule.Action().ok() != Some(NET_FW_ACTION_ALLOW) {
             return false;
         }
         if s(rule.Name()) == BLOCK_RULE_NAME {
@@ -383,6 +414,32 @@ pub fn rules_info() -> Result<(RdpState, Vec<RuleInfo>)> {
 
 /// Make the brute-force block rule match exactly `ips` (all protocols, inbound). An empty list REMOVES
 /// the rule: a block rule with no addresses would mean "block everyone".
+/// Swap `old` for `new` in a LocalPorts list ("3389", "3389,3390", "*").
+pub fn swap_port(list: &str, old: u16, new: u16) -> String {
+    let (old, new) = (old.to_string(), new.to_string());
+    list.split(',').map(|p| if p.trim() == old { new.as_str() } else { p.trim() }).collect::<Vec<_>>().join(",")
+}
+
+/// Point every inbound RDP rule bound to port `old` at `new` (TCP and UDP). Returns how many changed.
+pub fn retarget_port(old: u16, new: u16) -> Result<usize> {
+    let _st = lock();
+    let _com = Com::init()?;
+    let mut n = 0;
+    for r in all_rules(&policy()?)?.into_iter().filter(|r| is_rdp_rule(r, old)) {
+        // SAFETY: getter/setter on a valid rule with an owned BSTR.
+        unsafe {
+            let ports = s(r.LocalPorts());
+            let swapped = swap_port(&ports, old, new);
+            if swapped != ports {
+                r.SetLocalPorts(&BSTR::from(swapped))?;
+                n += 1;
+            }
+        }
+    }
+    crate::info!("Moved {n} RDP firewall rule(s) from port {old} to {new}");
+    Ok(n)
+}
+
 pub fn set_block_list(ips: &[String]) -> Result<()> {
     let _st = lock();
     let _com = Com::init()?;
@@ -426,6 +483,26 @@ pub fn set_block_list(ips: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_range_matches_windows_forms_only_whole() {
+        let f = range_forms("10.0.0.0/8");
+        assert!(has_range("1.2.3.4/255.255.255.255,10.0.0.0/255.0.0.0", &f));
+        assert!(has_range("10.1.2.3/255.0.0.0", &range_forms("10.1.2.3/8")));
+        assert!(has_range("10.0.0.0/255.0.0.0", &range_forms("10.1.2.3/8")));
+        assert!(has_range("10.1.1.1/255.255.255.255", &range_forms("10.1.1.1")));
+        assert!(!has_range("10.1.1.10/255.255.255.255", &range_forms("10.1.1.1")));
+        assert!(has_range("192.168.0.0-192.168.255.255", &range_forms("192.168.0.0-192.168.255.255")));
+        assert!(has_range("0.0.0.0/0.0.0.0", &range_forms("0.0.0.0/0")));
+    }
+
+    #[test]
+    fn swaps_only_the_old_port() {
+        assert_eq!(swap_port("3389", 3389, 4000), "4000");
+        assert_eq!(swap_port("3389, 3390", 3389, 4000), "4000,3390");
+        assert_eq!(swap_port("33890", 3389, 4000), "33890");
+        assert_eq!(swap_port("*", 3389, 4000), "*");
+    }
 
     fn c(addr: &str, open: bool) -> Client {
         Client { address: addr.into(), name: String::new(), is_open: open }

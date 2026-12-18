@@ -32,6 +32,10 @@ pub enum Request {
     Ban { ip: String },
     Unban { ip: String },
     Logs { lines: usize },
+    RdpConfig,
+    /// Apply RDP listener settings provisionally; they revert unless confirmed in time.
+    SetRdpConfig(crate::rdpconfig::RdpConfig),
+    ConfirmRdpConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ pub enum Response {
     Sessions(Vec<SessionInfo>),
     Bans(Vec<Ban>),
     Logs(Vec<String>),
+    RdpConfig(crate::rdpconfig::RdpConfigView),
 }
 
 /// Send one request to the service and wait for its reply.

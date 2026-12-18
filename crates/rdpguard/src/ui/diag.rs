@@ -3,7 +3,7 @@
 use super::home::scope_name;
 use super::kit::{self, Tone, Variant, col, row};
 use super::{call, is_rtl, t, theme as th};
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::{Diagnostics, Scope};
 
@@ -88,8 +88,17 @@ fn kv_list(items: Vec<(SharedString, AnyElement)>) -> Div {
             .min_h(px(36.))
             .py(px(6.))
             .when(i > 0, |d| d.border_t_1().border_color(th::line()))
-            .child(kit::para(label).flex_1().min_w(px(0.)))
-            .child(div().flex_none().child(value))
+            // The label keeps a readable minimum; a long value wraps within its share instead of
+            // squeezing the label to one letter per line.
+            .child(kit::para(label).flex_1().min_w(px(110.)))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .max_w(relative(0.65))
+                    .when(is_rtl(), |d| d.text_left())
+                    .when(!is_rtl(), |d| d.text_right())
+                    .child(value),
+            )
     }))
 }
 

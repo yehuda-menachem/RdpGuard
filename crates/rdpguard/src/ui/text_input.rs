@@ -60,7 +60,7 @@ const PDF: &str = "\u{202C}";
 impl TextInput {
     pub fn new(placeholder: &str, cx: &mut Context<Self>) -> Self {
         TextInput {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.to_string().into(),
             selected_range: 0..0,
@@ -698,11 +698,14 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A text field shows focus however it got it (as CSS :focus-visible does for inputs).
+        let focused = self.focus_handle.is_focused(window);
         div()
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
+            .on_focused_bounds(super::kit::reveal)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -732,7 +735,7 @@ impl Render for TextInput {
                     .rounded(px(8.))
                     .bg(crate::ui::theme::wash())
                     .border_1()
-                    .border_color(crate::ui::theme::line_strong())
+                    .border_color(if focused { crate::ui::theme::signal() } else { crate::ui::theme::line_strong() })
                     .text_color(crate::ui::theme::ink())
                     .child(TextElement { input: cx.entity() }),
             )
