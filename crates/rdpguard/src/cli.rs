@@ -44,6 +44,7 @@ USAGE: rdpguard <command> [args]   (run from an elevated terminal)
   lockout [<attempts> <lock-min> <reset-min>]   account lockout policy (0 attempts = off)
   rdpusers [add|remove <name>]    members of Remote Desktop Users
   licensing                       RDS licensing state (Windows Server)
+  ssh [on|off]                    let computers on the home network control this one over SSH
   service install|uninstall|start|stop|status
   help";
 
@@ -142,6 +143,17 @@ fn exec(args: &[String]) -> Result<()> {
         ["licensing"] => {
             if let Response::Licensing(l) = call_ok(&Request::Licensing)? {
                 println!("{l:#?}");
+            }
+        }
+        ["ssh", rest @ ..] => {
+            let req = match rest {
+                [] => Request::RemoteAccess,
+                ["on"] => Request::SetRemoteAccess(true),
+                ["off"] => Request::SetRemoteAccess(false),
+                _ => bail!("usage: ssh [on|off]"),
+            };
+            if let Response::RemoteAccess(v) = call_ok(&req)? {
+                println!("{v:#?}");
             }
         }
         ["service", cmd] => match *cmd {

@@ -376,13 +376,13 @@ impl Render for Home {
             .flex()
             .flex_col()
             .gap(px(th::S_16))
-            .when(st.lockdown, |d| {
+            .when(st.lockdown && st.rdp.is_role_active == Some(false), |d| {
                 d.child(kit::banner(Tone::Bad, t("נעילת חירום פעילה", "Emergency lockdown active"), Some(t("כל חוקי ה-RDP מושבתים. פתיחת חלון גישה חדש תסיר את הנעילה.", "All RDP rules are disabled. Opening a new access window lifts the lockdown."))))
             })
             .when(st.rdp.port_fallback, |d| {
                 d.child(kit::banner(Tone::Warn, t("פורט ה-RDP לא זוהה", "RDP port not detected"), Some(t("משתמשים בפורט 3389 כברירת מחדל.", "Falling back to port 3389."))))
             })
-            .children(st.error.clone().map(|e| kit::banner(Tone::Warn, t("שגיאה בקריאת חומת האש", "Firewall read error"), Some(e.into()))))
+            .children(st.error.clone().map(|e| kit::banner(Tone::Warn, t("שגיאת חומת אש", "Firewall error"), Some(e.into()))))
             .children(status_error.map(|e| kit::banner(Tone::Bad, t("אין תקשורת עם השירות", "Service unreachable"), Some(e))))
             .child(Self::indicators(&st))
             .child(row().gap(px(th::S_16)).items_start().child(main).child(Self::lockdown_card(cx)));

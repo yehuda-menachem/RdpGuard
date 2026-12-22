@@ -496,6 +496,7 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
 // ---------------------------------------------------------------- shell pieces (used by Root)
 
 pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Context<super::Root>) -> impl IntoElement {
+    let remote = store(cx).read(cx).link.is_some();
     col()
         .w(px(208.))
         .h_full()
@@ -513,7 +514,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
                 .child(col().child(strong("RdpGuard")).child(small(t("בקרת גישת RDP", "RDP access control")))),
         )
         .children(nav_items().into_iter().map(|(page, label)| {
-            let active = page == current && running;
+            let active = page == current && (running || page == Page::Remote);
             tabbable(ring_border(row().id(SharedString::from(format!("nav-{page:?}")))))
                 .w_full()
                 .h(px(34.))
@@ -556,7 +557,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
                             div()
                                 .text_size(px(th::FS_12))
                                 .text_color(th::muted())
-                                .child(if running { t("השירות פועל", "Service running") } else { t("השירות לא פועל", "Service not running") }),
+                                .child(if running { t("השירות פועל", "Service running") } else { if remote { t("החיבור לשרת נותק", "Disconnected from the server") } else { t("השירות לא פועל", "Service not running") } }),
                         ),
                 )
                 .child(segmented("theme", vec![t("בהיר", "Light"), t("כהה", "Dark")], th::is_dark() as usize, |i, window, _| {

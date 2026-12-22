@@ -1,5 +1,6 @@
 //! RdpGuard: one executable, three roles.
 //! - no arguments  -> desktop UI (Tauri)
+//! - `relay`       -> server side of remote control, started over SSH
 //! - `--service`   -> Windows service host (started by the SCM)
 //! - anything else -> command-line interface
 
@@ -9,10 +10,22 @@ mod cli;
 mod ui;
 
 fn main() {
+    // Started by ssh.exe to ask for the password (see `remote::connect`).
+    if let Ok(password) = std::env::var(rdpguard_core::remote::ASKPASS_ENV) {
+        println!("{password}");
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None => ui::run(),
         Some(rdpguard_core::SERVICE_ARG) => std::process::exit(rdpguard_core::service::run()),
+        // Speaks over its stdin/stdout pipes, so it must not attach to a console.
+        Some(rdpguard_core::remote::RELAY_ARG) => {
+            if let Err(e) = ui::relay() {
+                eprintln!("error: {e:#}");
+                std::process::exit(1);
+            }
+        }
         Some(_) => {
             attach_parent_console();
             std::process::exit(cli::run(&args));

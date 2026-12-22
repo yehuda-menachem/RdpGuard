@@ -25,6 +25,7 @@ struct Fake {
     extras: RdpExtras,
     lockout: LockoutPolicy,
     rdp_users: Vec<String>,
+    remote_access: rdpguard_core::sshd::RemoteAccessView,
 }
 
 static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
@@ -88,6 +89,16 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
         },
         lockout: LockoutPolicy { threshold: 10, duration_min: 15, window_min: 15 },
         rdp_users: vec!["PC\\backup-admin".into(), "PC\\support".into()],
+        remote_access: rdpguard_core::sshd::RemoteAccessView {
+            enabled: true,
+            installed: true,
+            running: true,
+            port: 22,
+            range: rdpguard_core::DEFAULT_LOCAL_RANGE.into(),
+            computer: "HOME-SERVER".into(),
+            address: Some("192.168.1.10".into()),
+            fingerprint: Some("SHA256:2nJ4gHk0QzVb8sYw6uFxPq1mRt5cLd7eAo3iTjN9KvE".into()),
+        },
     })
 });
 
@@ -246,6 +257,12 @@ pub fn handle(req: Request) -> Result<Response, String> {
         Request::RemoveRdpUser { name } => {
             f.rdp_users.retain(|u| *u != name);
             Response::RdpUsers(f.rdp_users.clone())
+        }
+        Request::RemoteAccess => Response::RemoteAccess(f.remote_access.clone()),
+        Request::SetRemoteAccess(on) => {
+            f.remote_access.enabled = on;
+            f.remote_access.running = on;
+            Response::RemoteAccess(f.remote_access.clone())
         }
         Request::SendMessage { .. } | Request::RestartRdp => Response::Ok,
         Request::Licensing => Response::Licensing(Licensing {

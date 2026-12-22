@@ -154,7 +154,7 @@ impl Sessions {
         } else {
             let id = s.id;
             let weak3 = cx.weak_entity();
-            let own = Some(id) == own_session();
+            let own = Some(id) == own_session(cx);
             actions
                 .child(compact(kit::button(("msg", i), t("הודעה", "Message"), Variant::Standard)).on_click(move |_, _, cx| {
                     if let Some(this) = weak3.upgrade() {
@@ -187,8 +187,16 @@ impl Sessions {
     }
 }
 
-/// The session this UI runs in.
-fn own_session() -> Option<u32> {
+/// The server's address when controlling another computer.
+fn remote_host(cx: &App) -> Option<String> {
+    store(cx).read(cx).link.as_ref().map(|l| l.target.host.clone())
+}
+
+/// The session this UI runs in; None when the sessions shown are another computer's.
+fn own_session(cx: &App) -> Option<u32> {
+    if remote_host(cx).is_some() {
+        return None;
+    }
     let mut id = 0u32;
     // SAFETY: `id` is a live out-parameter.
     unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id) }.ok().map(|_| id)
@@ -217,12 +225,19 @@ fn shadow(id: u32, control: bool, cx: &mut App) {
     if control {
         args.push("/control".into());
     }
+    if let Some(h) = remote_host(cx) {
+        args.push(format!("/v:{h}"));
+    }
     mstsc(&args, cx);
 }
 
-/// A real RDP connection to this machine through 127.0.0.2, to check the listener, the port and the
+/// Connect to the server being controlled, or to this machine through 127.0.0.2, to check the listener, the port and the
 /// login end to end.
 fn test_session(port: u16, cx: &mut App) {
+    if let Some(h) = remote_host(cx) {
+        let h = if h.contains(':') { format!("[{h}]") } else { h };
+        return mstsc(&[format!("/v:{h}:{port}")], cx);
+    }
     let open = move |cx: &mut App| mstsc(&[format!("/v:127.0.0.2:{port}")], cx);
     if rdpguard_core::rdpextras::is_server() {
         open(cx);
@@ -327,7 +342,11 @@ impl Render for Sessions {
             .items_center()
             .gap(px(th::S_12))
             .child(subtitle)
-            .child(kit::button("test-session", t("פתח סשן בדיקה", "Open a test session"), Variant::Standard).on_click(move |_, _, cx| test_session(port, cx)));
+            .child(kit::button(
+                "test-session",
+                if remote_host(cx).is_some() { t("התחבר ב-RDP", "Connect with RDP") } else { t("פתח סשן בדיקה", "Open a test session") },
+                Variant::Standard,
+            ).on_click(move |_, _, cx| test_session(port, cx)));
         kit::page("sessions", t("סשנים פעילים", "Active sessions"), Some(header.into_any_element()), body)
     }
 }

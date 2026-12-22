@@ -8,7 +8,7 @@ use gpui::{AnyElement, App, Context, Entity, KeyDownEvent, SharedString, WeakEnt
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::service::ServiceStatus;
 use rdpguard_core::model::Ban;
-use rdpguard_core::validate::is_valid_ipv4;
+use rdpguard_core::validate::ban_target;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_secs(10);
@@ -32,10 +32,12 @@ fn count(n: u32) -> gpui::Div {
 /// Why the typed address cannot be banned, or None when it can (or nothing is typed yet).
 fn ip_problem(ip: &str, list: Option<&Vec<Ban>>) -> Option<SharedString> {
     if ip.is_empty() {
-        None
-    } else if !is_valid_ipv4(ip) {
-        Some(t("כתובת IPv4 בודדת בלבד, למשל 203.0.113.7. טווחים ו-CIDR אינם נתמכים.", "A single IPv4 address only, e.g. 203.0.113.7. Ranges and CIDR are not accepted."))
-    } else if list.is_some_and(|l| l.iter().any(|b| b.ip == ip)) {
+        return None;
+    }
+    let Some(target) = ban_target(ip) else {
+        return Some(t("כתובת IPv4 או IPv6 בודדת בלבד, למשל 203.0.113.7. טווחים אינם נתמכים.", "A single IPv4 or IPv6 address only, e.g. 203.0.113.7. Ranges are not accepted."));
+    };
+    if list.is_some_and(|l| l.iter().any(|b| b.ip == target)) {
         Some(t("הכתובת הזו כבר חסומה.", "This address is already banned."))
     } else {
         None
@@ -147,6 +149,8 @@ impl Bans {
         if ip.is_empty() || ip_problem(&ip, self.list.as_ref()).is_some() {
             return;
         }
+        // Show what is really banned: an IPv6 address covers its whole /64.
+        let ip = ban_target(&ip).unwrap_or(ip);
         let this = cx.weak_entity();
         confirm(
             cx,
@@ -327,5 +331,6 @@ mod tests {
         assert!(ip_problem("10.0.0.0/24", None).is_some());
         assert!(ip_problem("45.143.200.17", Some(&banned)).is_some(), "already banned");
         assert!(ip_problem("203.0.113.7", Some(&banned)).is_none());
+        assert!(ip_problem("2001:db8::1", Some(&banned)).is_none());
     }
 }

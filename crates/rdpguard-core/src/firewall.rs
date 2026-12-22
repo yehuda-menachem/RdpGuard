@@ -6,7 +6,7 @@
 
 use crate::model::{Client, RdpState, RuleInfo, Scope};
 use crate::store;
-use crate::validate::is_valid_ipv4;
+use crate::validate::{ban_target, is_valid_ipv4};
 use anyhow::{bail, Context, Result};
 use std::sync::Mutex;
 use windows::core::{Interface, BSTR};
@@ -17,6 +17,8 @@ use windows::Win32::System::Ole::IEnumVARIANT;
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_DISPATCH};
 
 pub const BLOCK_RULE_NAME: &str = "RdpGuard - Brute-force block";
+const SSH_ALLOW_RULE: &str = "RdpGuard - SSH from the home network";
+const SSH_BLOCK_RULE: &str = "RdpGuard - SSH block everyone else";
 const HOST_MASK: &str = "/255.255.255.255";
 const PROTO_TCP: i32 = 6;
 const PROTO_UDP: i32 = 17;
@@ -26,11 +28,14 @@ struct FwState {
     /// Fallback scope for re-apply when nothing is persisted yet (fresh install). Restricted on purpose.
     last_action: Scope,
     port_fallback: bool,
+    /// RemoteAddresses as Windows reports them after our last write; `enforce` compares against this
+    /// because Windows rewrites what it is given. None = not written yet, or the write failed.
+    written: Option<String>,
 }
 
 // Serializes every firewall mutation AND its scope-state write, so "change rules + persist" is atomic.
 // ponytail: one global lock; the firewall is a machine-global resource anyway.
-static FW: Mutex<FwState> = Mutex::new(FwState { last_action: Scope::LocalComputersAndWhiteList, port_fallback: false });
+static FW: Mutex<FwState> = Mutex::new(FwState { last_action: Scope::LocalComputersAndWhiteList, port_fallback: false, written: None });
 
 fn lock() -> std::sync::MutexGuard<'static, FwState> {
     FW.lock().unwrap_or_else(|e| e.into_inner())
@@ -43,6 +48,12 @@ fn lock() -> std::sync::MutexGuard<'static, FwState> {
 pub struct RuleView {
     pub enabled: bool,
     pub remote: String,
+}
+
+/// An enabled rule that is not what we wrote. `written` None = lockdown, where no rule may be enabled.
+/// A disabled rule lets nobody in, so it is left alone (Windows disables them when RDP is turned off).
+fn drifted(rule: &RuleView, written: Option<&str>) -> bool {
+    rule.enabled && written != Some(rule.remote.as_str())
 }
 
 fn hosts<'a>(list: impl IntoIterator<Item = &'a Client>) -> Vec<String> {
@@ -281,13 +292,22 @@ fn on_rdp_rules(st: &mut FwState, f: impl Fn(&INetFwRule) -> Result<()>) -> Resu
 }
 
 fn set_scope_rules(st: &mut FwState, scope: Scope) -> Result<RdpState> {
-    let remote = BSTR::from(remote_addresses(scope, &store::white_list(), &store::always_on(), &store::local_range()));
+    let remote = scope_remote(scope);
+    st.written = None;
     // SAFETY: setters on valid rules with owned BSTRs.
-    on_rdp_rules(st, |r| unsafe {
+    let state = on_rdp_rules(st, |r| unsafe {
         r.SetEnabled(VARIANT_TRUE)?;
         r.SetRemoteAddresses(&remote)?;
         Ok(())
-    })
+    })?;
+    // Read back through fresh rule objects: that is the form later reads will see.
+    let (_, rules, _com) = matched_rules(st)?;
+    st.written = rules.first().map(|r| view(r).remote);
+    Ok(state)
+}
+
+fn scope_remote(scope: Scope) -> BSTR {
+    BSTR::from(remote_addresses(scope, &store::white_list(), &store::always_on(), &store::local_range()))
 }
 
 // ---------------------------------------------------------------- public API
@@ -304,7 +324,9 @@ fn apply_locked(st: &mut FwState, scope: Scope) -> Result<RdpState> {
     }
     let state = set_scope_rules(st, scope)?;
     st.last_action = scope;
-    store::set_scope_state(&format!("{scope:?}"));
+    if let Err(e) = store::set_scope_state(&format!("{scope:?}")) {
+        crate::warn!("Failed to persist scope state '{scope:?}': {e:#}");
+    }
     crate::info!("RDP scope applied: {scope:?}");
     Ok(state)
 }
@@ -319,16 +341,28 @@ pub fn apply_unless_lockdown(scope: Scope) -> Result<bool> {
     Ok(true)
 }
 
-/// Emergency: disable every RDP rule (even the always-on list) and persist the lockdown.
+/// Emergency: persist the lockdown, then disable every RDP rule (even the always-on list). Persisted
+/// first, so if a rule refuses the change `enforce` keeps retrying instead of leaving RDP open.
 pub fn lockdown() -> Result<RdpState> {
     let mut st = lock();
     lockdown_locked(&mut st)
 }
 
 fn lockdown_locked(st: &mut FwState) -> Result<RdpState> {
-    // SAFETY: setter on valid rules.
-    let state = on_rdp_rules(st, |r| unsafe { Ok(r.SetEnabled(VARIANT_FALSE)?) })?;
-    store::set_scope_state(store::LOCKDOWN);
+    let saved = store::set_scope_state(store::LOCKDOWN);
+    // One failing rule must not keep the others open.
+    let failed = std::cell::RefCell::new(None);
+    let state = on_rdp_rules(st, |r| {
+        // SAFETY: setter on a valid rule.
+        if let Err(e) = unsafe { r.SetEnabled(VARIANT_FALSE) } {
+            *failed.borrow_mut() = Some(e);
+        }
+        Ok(())
+    })?;
+    if let Some(e) = failed.into_inner() {
+        return Err(anyhow::Error::new(e).context("disabling an RDP firewall rule"));
+    }
+    saved.context("saving the lockdown state")?;
     crate::warn!("EMERGENCY LOCKDOWN: all RDP firewall rules disabled");
     Ok(state)
 }
@@ -363,6 +397,34 @@ pub fn restore_persisted() -> Result<bool> {
             }
         },
     }
+}
+
+/// Put the persisted scope (or lockdown) back when something else changed the RDP rules: Windows
+/// Settings, another tool, a script. Ok(true) = a change was found and undone.
+pub fn enforce() -> Result<bool> {
+    let mut st = lock();
+    let Some(persisted) = store::scope_state() else { return Ok(false) };
+    if persisted == store::LOCKDOWN {
+        let (_, rules, _com) = matched_rules(&mut st)?;
+        if !rules.iter().any(|r| drifted(&view(r), None)) {
+            return Ok(false);
+        }
+        return lockdown_locked(&mut st).map(|_| true);
+    }
+    let Some(scope) = parse_scope(&persisted) else { return Ok(false) };
+    let Some(written) = st.written.clone() else {
+        // Our own last write failed or never happened: finish it. Not a foreign change.
+        return apply_locked(&mut st, scope).map(|_| false);
+    };
+    let (_, rules, _com) = matched_rules(&mut st)?;
+    let remote = scope_remote(scope);
+    let mut fixed = false;
+    for r in rules.iter().filter(|r| drifted(&view(r), Some(&written))) {
+        // SAFETY: setter on a valid rule with an owned BSTR.
+        unsafe { r.SetRemoteAddresses(&remote) }.context("restoring an RDP firewall rule")?;
+        fixed = true;
+    }
+    Ok(fixed)
 }
 
 /// Fail-safe on a controlled stop: keep a lockdown locked, otherwise narrow RDP to the always-on list
@@ -446,7 +508,7 @@ pub fn set_block_list(ips: &[String]) -> Result<()> {
     let policy = policy()?;
     let name = BSTR::from(BLOCK_RULE_NAME);
     let valid: Vec<String> =
-        ips.iter().filter(|ip| is_valid_ipv4(ip)).map(|ip| format!("{}{HOST_MASK}", ip.trim())).collect();
+        ips.iter().filter_map(|ip| ban_target(ip)).map(|t| if t.contains('/') { t } else { t + HOST_MASK }).collect();
     // SAFETY: COM calls on valid interfaces with owned BSTRs.
     unsafe {
         let rules = policy.Rules()?;
@@ -478,6 +540,81 @@ pub fn set_block_list(ips: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What the two SSH rules looked like right after our last write.
+static SSH_WRITTEN: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Create or repair the SSH rule pair for `(ports, allowed addresses, blocked addresses)`; None
+/// removes both. Does nothing when the rules are still as last written for the same values.
+pub fn set_ssh_rules(want: Option<(&str, &str, &str)>) -> Result<()> {
+    let _st = lock();
+    let mut written = SSH_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let _com = Com::init()?;
+    // SAFETY: COM calls on valid interfaces with owned BSTRs.
+    unsafe {
+        let rules = policy()?.Rules()?;
+        let Some((ports, allow, block)) = want else {
+            *written = None;
+            for name in [SSH_ALLOW_RULE, SSH_BLOCK_RULE] {
+                let name = BSTR::from(name);
+                if rules.Item(&name).is_ok() {
+                    rules.Remove(&name)?;
+                }
+            }
+            return Ok(());
+        };
+        let snapshot = || -> Vec<String> {
+            let mut out = vec![format!("{want:?}")];
+            for name in [SSH_BLOCK_RULE, SSH_ALLOW_RULE] {
+                out.push(rules.Item(&BSTR::from(name)).map_or(String::new(), |r| {
+                    let (on, action, dir) = (r.Enabled().is_ok_and(|b| b.as_bool()), r.Action().ok(), r.Direction().ok());
+                    format!("{on} {action:?} {dir:?} {:?} {} {}", r.Protocol(), s(r.LocalPorts()), s(r.RemoteAddresses()))
+                }));
+            }
+            out
+        };
+        if written.as_ref() == Some(&snapshot()) {
+            return Ok(());
+        }
+        *written = None;
+        // Block first, so the port is never open wider than it should be.
+        for (name, action, remote) in [(SSH_BLOCK_RULE, NET_FW_ACTION_BLOCK, block), (SSH_ALLOW_RULE, NET_FW_ACTION_ALLOW, allow)] {
+            let name = BSTR::from(name);
+            let existing = rules.Item(&name).ok();
+            let is_new = existing.is_none();
+            let r: INetFwRule = match existing {
+                Some(r) => r,
+                None => CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?,
+            };
+            r.SetName(&name)?;
+            r.SetDescription(&BSTR::from("Limits remote control over SSH to the home network"))?;
+            r.SetDirection(NET_FW_RULE_DIR_IN)?;
+            r.SetAction(action)?;
+            r.SetProtocol(PROTO_TCP)?;
+            r.SetLocalPorts(&BSTR::from(ports))?;
+            r.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+            r.SetRemoteAddresses(&BSTR::from(remote))?;
+            r.SetEnabled(VARIANT_TRUE)?;
+            if is_new {
+                rules.Add(&r)?;
+            }
+        }
+        *written = Some(snapshot());
+    }
+    crate::info!("SSH firewall rules written");
+    Ok(())
+}
+
+/// Would Windows take this RemoteAddresses list? Checked on a rule object that is never added.
+#[cfg(test)]
+pub fn check_addresses(list: &str) -> Result<()> {
+    let _com = Com::init()?;
+    // SAFETY: COM calls on a fresh, detached rule object.
+    unsafe {
+        let r: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+        Ok(r.SetRemoteAddresses(&BSTR::from(list))?)
+    }
 }
 
 #[cfg(test)]
@@ -527,6 +664,29 @@ mod tests {
             remote_addresses(Scope::LocalComputersAndWhiteList, &wl, &ao, LR),
             format!("{LR},1.1.1.1/255.255.255.255,2.2.2.2/255.255.255.255,127.0.0.1/255.255.255.255")
         );
+    }
+
+    #[test]
+    fn drift_is_an_enabled_rule_we_did_not_write() {
+        let rv = |enabled, remote: &str| RuleView { enabled, remote: remote.into() };
+        assert!(!drifted(&rv(true, "1.1.1.1"), Some("1.1.1.1")));
+        assert!(drifted(&rv(true, "*"), Some("1.1.1.1")));
+        assert!(!drifted(&rv(false, "*"), Some("1.1.1.1")));
+        assert!(drifted(&rv(true, "1.1.1.1"), None), "lockdown: nothing may be enabled");
+        assert!(!drifted(&rv(false, "*"), None));
+    }
+
+    /// Windows itself accepts the mixed list the block rule uses (the rule object is never added).
+    #[test]
+    fn windows_accepts_ipv4_and_ipv6_in_one_rule() {
+        let _com = Com::init().unwrap();
+        // SAFETY: COM calls on a fresh, detached rule object.
+        unsafe {
+            let r: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER).unwrap();
+            r.SetRemoteAddresses(&BSTR::from("203.0.113.7/255.255.255.255,2001:db8:1:2::/64")).unwrap();
+            let back = s(r.RemoteAddresses());
+            assert!(back.contains("203.0.113.7") && back.contains("2001:db8:1:2::/64"), "{back}");
+        }
     }
 
     #[test]

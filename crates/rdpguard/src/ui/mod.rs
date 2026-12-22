@@ -20,6 +20,7 @@ mod lists;
 mod logs;
 mod rdp;
 mod rdp_extras;
+mod remote;
 mod sessions;
 mod settings;
 mod tray;
@@ -30,7 +31,9 @@ use gpui::{
 };
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::{Settings, Status};
+use rdpguard_core::remote::Conn;
 use rdpguard_core::service::ServiceStatus;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -63,6 +66,7 @@ pub enum Page {
     Settings,
     Diagnostics,
     Logs,
+    Remote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +96,13 @@ pub struct Dialog {
 }
 
 pub struct Store {
+    /// The server every page works on; None = this computer. A lost connection stays here (not
+    /// `alive`), so requests fail instead of quietly going to this computer.
+    pub link: Option<Arc<Conn>>,
+    /// Bumped by `switch_link`: replies from the previous computer are dropped.
+    pub epoch: u64,
+    /// Status reads in flight.
+    pub refreshing: u32,
     pub page: Page,
     pub service: ServiceStatus,
     pub status: Option<Status>,
@@ -147,14 +158,18 @@ pub fn confirm(
 }
 
 /// Run one request on the background executor; `done` gets the reply on the UI thread.
-/// `Response::Error` arrives as `Err`.
+/// `Response::Error` arrives as `Err`. The request goes to the computer that is current now; if that
+/// changes before the reply, `done` never runs.
 pub fn call(cx: &mut App, req: Request, done: impl FnOnce(Result<Response, String>, &mut App) + 'static) {
     let bg = cx.background_executor().clone();
     let cmd = errlog::cmd_name(&req);
+    let (link, epoch) = { let s = store(cx).read(cx); (s.link.clone(), s.epoch) };
     cx.spawn(async move |cx| {
         let r = bg
             .spawn(async move {
-                let r = if demo::enabled() {
+                let r = if let Some(l) = link {
+                    l.call(&req).map_err(|e| format!("{e:#}"))
+                } else if demo::enabled() {
                     demo::handle(req)
                 } else {
                     rdpguard_core::ipc::call_ok(&req).map_err(|e| format!("{e:#}"))
@@ -165,7 +180,11 @@ pub fn call(cx: &mut App, req: Request, done: impl FnOnce(Result<Response, Strin
                 r
             })
             .await;
-        cx.update(|cx| done(r, cx));
+        cx.update(|cx| {
+            if store(cx).read(cx).epoch == epoch {
+                done(r, cx)
+            }
+        });
     })
     .detach();
 }
@@ -181,8 +200,46 @@ pub fn act(cx: &mut App, req: Request, ok_text: SharedString) {
     });
 }
 
+/// Point the whole UI at another computer (None = this one).
+pub fn switch_link(link: Option<Arc<Conn>>, cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        if let Some(old) = std::mem::replace(&mut s.link, link) {
+            old.close();
+        }
+        s.epoch += 1;
+        s.page = Page::Home;
+        s.service = if s.link.is_some() { ServiceStatus::Running } else { ServiceStatus::NotInstalled };
+        s.status = None;
+        s.status_error = None;
+        s.settings = None;
+        s.dialog = None;
+        s.service_outdated = false;
+        s.legacy.clear();
+        cx.notify();
+    });
+    load_settings(cx);
+    check_service_binary(cx);
+    refresh(cx);
+}
+
+/// `rdpguard.exe relay`: the server side of a remote connection.
+pub fn relay() -> anyhow::Result<()> {
+    if demo::enabled() {
+        return rdpguard_core::remote::relay(std::io::stdin().lock(), std::io::stdout(), |json| {
+            let r = demo::handle(serde_json::from_str(json)?).unwrap_or_else(Response::Error);
+            Ok(serde_json::to_string(&r)?)
+        });
+    }
+    rdpguard_core::remote::relay_stdio()
+}
+
 /// Off the UI thread: is the installed service binary this build, and is a legacy service installed?
 pub fn check_service_binary(cx: &mut App) {
+    // These are about services on this computer.
+    if store(cx).read(cx).link.is_some() {
+        return;
+    }
+    let epoch = store(cx).read(cx).epoch;
     if demo::enabled() {
         // RDPGUARD_DEMO_BANNERS=1 shows both service banners, for layout checks.
         if std::env::var_os("RDPGUARD_DEMO_BANNERS").is_some() {
@@ -199,6 +256,9 @@ pub fn check_service_binary(cx: &mut App) {
             .spawn(async { (rdpguard_core::service::binary_outdated(), rdpguard_core::service::legacy_services()) })
             .await;
         cx.update(|cx| store(cx).update(cx, |s, cx| {
+            if s.epoch != epoch {
+                return;
+            }
             s.service_outdated = outdated;
             s.legacy = legacy;
             cx.notify();
@@ -278,9 +338,19 @@ fn update_service(cx: &mut App) {
 /// Re-read service state + Status now (the poll loop also does it every second).
 pub fn refresh(cx: &mut App) {
     let bg = cx.background_executor().clone();
+    let (link, epoch) = store(cx).update(cx, |s, _| {
+        s.refreshing += 1;
+        (s.link.clone(), s.epoch)
+    });
     cx.spawn(async move |cx| {
         let (service, status) = bg
             .spawn(async move {
+                if let Some(l) = link {
+                    let status = l.call(&Request::Status);
+                    // A dead link shows the sign-in page, never this computer's data.
+                    let service = if l.alive() { ServiceStatus::Running } else { ServiceStatus::Other("disconnected".into()) };
+                    return (service, l.alive().then_some(status));
+                }
                 if demo::enabled() {
                     return (ServiceStatus::Running, Some(demo::handle(Request::Status).map_err(anyhow::Error::msg)));
                 }
@@ -291,6 +361,10 @@ pub fn refresh(cx: &mut App) {
             .await;
         cx.update(|cx| {
             store(cx).update(cx, |s, cx| {
+                s.refreshing -= 1;
+                if s.epoch != epoch {
+                    return;
+                }
                 s.service = service;
                 match status {
                     Some(Ok(Response::Status(st))) => {
@@ -340,7 +414,10 @@ struct Root {
     settings: Entity<settings::SettingsPage>,
     diag: Entity<diag::Diag>,
     logs: Entity<logs::Logs>,
+    remote: Entity<remote::Remote>,
     gate: Entity<gate::Gate>,
+    /// `Store::epoch` the pages were built for.
+    epoch: u64,
     /// The root's own focus (not a tab stop): where keyboard focus rests when no control has it, so
     /// Tab / Shift+Tab always have a dispatch path.
     focus: FocusHandle,
@@ -355,7 +432,24 @@ struct Root {
 impl Root {
     fn new(cx: &mut Context<Self>) -> Self {
         let store = store(cx);
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this, store, cx| {
+            // Another computer: fresh pages, so nothing loaded from the last one can be shown or saved.
+            let epoch = store.read(cx).epoch;
+            if this.epoch != epoch {
+                this.epoch = epoch;
+                this.home = cx.new(home::Home::new);
+                this.lists = cx.new(lists::Lists::new);
+                this.sessions = cx.new(sessions::Sessions::new);
+                this.rdp = cx.new(rdp::Rdp::new);
+                this.bans = cx.new(bans::Bans::new);
+                this.settings = cx.new(settings::SettingsPage::new);
+                this.diag = cx.new(diag::Diag::new);
+                this.logs = cx.new(logs::Logs::new);
+                this.remote = cx.new(remote::Remote::new);
+            }
+            cx.notify();
+        })
+        .detach();
         Root {
             home: cx.new(home::Home::new),
             lists: cx.new(lists::Lists::new),
@@ -365,7 +459,9 @@ impl Root {
             settings: cx.new(settings::SettingsPage::new),
             diag: cx.new(diag::Diag::new),
             logs: cx.new(logs::Logs::new),
+            remote: cx.new(remote::Remote::new),
             gate: cx.new(gate::Gate::new),
+            epoch: 0,
             focus: cx.focus_handle(),
             dlg_ok: cx.focus_handle().tab_stop(true),
             dlg_cancel: cx.focus_handle().tab_stop(true),
@@ -386,11 +482,12 @@ impl Root {
             Page::Settings => self.settings.clone().into(),
             Page::Diagnostics => self.diag.clone().into(),
             Page::Logs => self.logs.clone().into(),
+            Page::Remote => self.remote.clone().into(),
         }
     }
 }
 
-pub fn nav_items() -> [(Page, SharedString); 8] {
+pub fn nav_items() -> [(Page, SharedString); 9] {
     [
         (Page::Home, t("ראשי", "Home")),
         (Page::Lists, t("רשימות", "Lists")),
@@ -400,6 +497,7 @@ pub fn nav_items() -> [(Page, SharedString); 8] {
         (Page::Settings, t("הגדרות", "Settings")),
         (Page::Diagnostics, t("דיאגנוסטיקה", "Diagnostics")),
         (Page::Logs, t("יומנים", "Logs")),
+        (Page::Remote, t("מחשב מרוחק", "Remote computer")),
     ]
 }
 
@@ -427,11 +525,29 @@ impl Render for Root {
         }
         let s = self.store.read(cx);
         let running = s.service == ServiceStatus::Running;
-        let page = s.page;
+        // A lost connection shows the sign-in page instead of the gate, which installs services here.
+        let page = if !running && s.link.is_some() { Page::Remote } else { s.page };
+        let link_bar = s.link.as_ref().filter(|l| l.alive()).map(|l| {
+            let version = (l.version != rdpguard_core::VERSION).then(|| {
+                t(
+                    format!("בשרת מותקנת גרסה {}, וכאן {}. מומלץ לעדכן לאותה גרסה.", l.version, rdpguard_core::VERSION),
+                    format!("The server runs version {}, this program is {}. Update them to the same version.", l.version, rdpguard_core::VERSION),
+                )
+            });
+            div().p(px(theme::S_16)).pb(px(0.)).child(
+                kit::banner(
+                    kit::Tone::Accent,
+                    t(format!("שולטים עכשיו במחשב \u{202A}{}\u{202C}", l.computer), format!("You are controlling {}", l.computer)),
+                    version,
+                )
+                .items_center()
+                .child(div().flex_none().child(kit::button("link-end", t("חזור למחשב הזה", "Back to this computer"), kit::Variant::Standard).on_click(|_, _, cx| switch_link(None, cx)))),
+            )
+        });
         let bans = s.status.as_ref().map(|st| st.active_bans).unwrap_or(0);
         let toasts = kit::toasts(s);
         let dialog = kit::dialog(s, &self.dlg_ok, &self.dlg_cancel);
-        let body: AnyView = if running { self.page_view(page) } else { self.gate.clone().into() };
+        let body: AnyView = if running || page == Page::Remote { self.page_view(page) } else { self.gate.clone().into() };
         let legacy_bar = (!s.legacy.is_empty()).then(|| {
             div().p(px(theme::S_16)).pb(px(0.)).child(
                 kit::banner(
@@ -518,6 +634,7 @@ impl Render for Root {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
+                            .children(link_bar)
                             .children(legacy_bar)
                             .children(update_bar)
                             .children(pending_bar)
@@ -548,9 +665,13 @@ pub fn run() {
             "settings" => Page::Settings,
             "diag" => Page::Diagnostics,
             "logs" => Page::Logs,
+            "remote" => Page::Remote,
             _ => Page::Home,
         };
         let store = cx.new(|_| Store {
+            link: None,
+            epoch: 0,
+            refreshing: 0,
             page: first_page,
             service: ServiceStatus::NotInstalled,
             status: None,
@@ -600,7 +721,19 @@ pub fn run() {
         // Poll loop: service state + Status every second.
         cx.spawn(async move |cx| {
             loop {
-                cx.update(refresh);
+                // Over a slow link, wait for the last answer instead of piling up requests.
+                cx.update(|cx| {
+                    if self::store(cx).read(cx).refreshing == 0 {
+                        refresh(cx);
+                    } else {
+                        // Still drop expired toasts.
+                        self::store(cx).update(cx, |s, cx| {
+                            let now = Instant::now();
+                            s.toasts.retain(|t| t.until > now);
+                            cx.notify();
+                        });
+                    }
+                });
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })

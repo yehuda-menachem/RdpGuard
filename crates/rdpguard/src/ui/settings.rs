@@ -799,7 +799,8 @@ impl Render for SettingsPage {
             .child(self.telegram(cx))
             .child(self.save_bar(cx))
             .child(self.about(cx))
-            .child(Self::danger_zone(cx));
+            // Removing the service works on this computer only.
+            .when(self.store.read(cx).link.is_none(), |d| d.child(Self::danger_zone(cx)));
         kit::page("settings", t("הגדרות", "Settings"), Some(actions), body)
     }
 }

@@ -77,8 +77,18 @@ impl Render for Gate {
                                 .when(self.busy, |b| b.opacity(0.6))
                                 .on_click(cx.listener(move |this, _, _, cx| this.run(!installed, cx))),
                         )
-                        .children(self.busy.then(|| kit::busy_dot("gate-busy", th::signal()))),
-                ),
+                        .children(self.busy.then(|| kit::busy_dot("gate-busy", th::signal())))
+                        .child(kit::button("gate-remote", t("שלוט במחשב אחר", "Control another computer"), Variant::Standard).on_click(|_, _, cx| {
+                            store(cx).update(cx, |s, cx| {
+                                s.page = super::Page::Remote;
+                                cx.notify();
+                            });
+                        })),
+                )
+                .child(kit::small(t(
+                    "לשליטה בשרת אחר בלבד אין צורך להתקין את השירות כאן.",
+                    "To only control another server, the service is not needed here.",
+                ))),
         )
     }
 }

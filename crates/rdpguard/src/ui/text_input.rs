@@ -51,6 +51,8 @@ pub struct TextInput {
     last_shift: Pixels,
     /// Always left-to-right (lists of numbers, tokens), whatever the UI language.
     force_ltr: bool,
+    /// A password: painted as asterisks and never copied.
+    masked: bool,
 }
 
 /// RIGHT-TO-LEFT EMBEDDING / POP DIRECTIONAL FORMATTING: give the line an RTL base direction.
@@ -71,12 +73,17 @@ impl TextInput {
             is_selecting: false,
             last_shift: px(0.),
             force_ltr: false,
+            masked: false,
         }
     }
 
     /// Keep this input left-to-right even in Hebrew (e.g. "123, 456" or a bot token).
     pub fn set_ltr(&mut self, ltr: bool) {
         self.force_ltr = ltr;
+    }
+
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
     }
 
     fn is_rtl(&self) -> bool {
@@ -208,14 +215,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -560,7 +567,8 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
+        // One asterisk per byte, so every byte offset (cursor, selection, clicks) stays valid.
+        let content: SharedString = if input.masked { "*".repeat(input.content.len()).into() } else { input.content.clone() };
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
