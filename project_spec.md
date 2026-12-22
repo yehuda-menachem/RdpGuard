@@ -60,6 +60,11 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **Polish of remote control and enforcement (2026-12-22)**:
+  - An SSH rule error no longer hides the log line and Telegram alert about changed RDP rules, and one RDP rule that refuses the repair no longer stops the others.
+  - sshd is set to start automatically only after it has started. Before, a failed start removed the firewall rules but left sshd to come up without them at the next boot.
+  - Password field: a click inside a masked non-ASCII letter no longer lands between its bytes, which could crash the UI.
+  - Remote page: a server without RdpGuard is now recognized also when its folder is missing, and a failed load no longer shows "Loading…" beside the error.
 - **Remote control mode (2026-12-21)**: the UI on one PC controls RdpGuard on a server over SSH, from the home network only. Outside the home, use the Telegram bot.
   - Client (`remote.rs`, `ui/remote.rs`): runs Windows' `ssh.exe`, which starts `rdpguard.exe relay` on the server. Lines are `<id> <json>` both ways over one connection, so slow requests do not hold up others. `Store.link` is the computer every request goes to. `switch_link` bumps `Store.epoch`, which rebuilds all pages and drops late replies, so data of one computer is never shown or saved on the other. A lost connection shows the sign-in page and never falls back to this computer. The service is not needed on the controlling PC.
   - Sign-in: user name + password (kept in memory only, handed to ssh through SSH_ASKPASS = this exe), or an SSH key when the password is empty. The user must be an administrator on the server. The first connection shows the server key's fingerprint, and a changed key gets a strong warning. The password is sent only to an approved key. Saved per user in `%LOCALAPPDATA%\RdpGuard`: `known_hosts`, `remote.json` (last host and user). The key is read with `ssh.exe`, because the `ssh-keyscan` in Windows fails against current servers.

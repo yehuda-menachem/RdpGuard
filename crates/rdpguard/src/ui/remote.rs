@@ -42,7 +42,8 @@ fn explain(e: &str) -> SharedString {
         t("שם המשתמש או הסיסמה שגויים, או שהשרת לא מאפשר כניסה בסיסמה.", "Wrong user name or password, or the server does not allow password sign-in.")
     } else if e.contains("requires elevation") || e.contains("Access is denied") {
         t("למשתמש הזה אין הרשאות מנהל בשרת.", "This user is not an administrator on the server.")
-    } else if e.contains("rdpguard.exe") && (e.contains("not recognized") || e.contains("cannot find")) {
+    } else if e.contains("cannot find the path") || (e.contains("rdpguard.exe") && e.contains("not recognized")) {
+        // cmd names the file only when its folder exists.
         t("RdpGuard לא מותקן בשרת, או שהשירות שלו לא הותקן.", "RdpGuard is not installed on the server, or its service is not installed.")
     } else if e.contains("No SSH server answered") {
         t("אין תשובה מהכתובת הזו. בדוק את הכתובת, ושהשליטה מרחוק מופעלת בשרת.", "No answer from this address. Check it, and that remote control is on at the server.")
@@ -277,7 +278,10 @@ impl Remote {
         let card = kit::section(title);
         let error = self.access_error.clone().map(|e| wrap(kit::small(e).text_color(th::danger())));
         let Some(v) = self.access.clone() else {
-            return card.child(kit::para(t("טוען…", "Loading…"))).children(error);
+            return match error {
+                Some(e) => card.child(e),
+                None => card.child(kit::para(t("טוען…", "Loading…"))),
+            };
         };
         let weak = cx.weak_entity();
         let busy = self.access_busy;
@@ -382,5 +386,17 @@ impl Render for Remote {
         };
         let body = div().flex().flex_col().gap(px(th::S_16)).child(first).when(running, |d| d.child(self.access_card(cx)));
         kit::page("remote", t("מחשב מרוחק", "Remote computer"), None, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_rdpguard_is_explained() {
+        let missing = explain("'C:\\ProgramData\\RdpGuard\\service\\rdpguard.exe' is not recognized as an internal or external command,");
+        assert_eq!(explain("The system cannot find the path specified."), missing);
+        assert_ne!(explain("Connection reset"), missing);
     }
 }

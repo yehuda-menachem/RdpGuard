@@ -557,7 +557,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
                             div()
                                 .text_size(px(th::FS_12))
                                 .text_color(th::muted())
-                                .child(if running { t("השירות פועל", "Service running") } else { if remote { t("החיבור לשרת נותק", "Disconnected from the server") } else { t("השירות לא פועל", "Service not running") } }),
+                                .child(if running { t("השירות פועל", "Service running") } else if remote { t("החיבור לשרת נותק", "Disconnected from the server") } else { t("השירות לא פועל", "Service not running") }),
                         ),
                 )
                 .child(segmented("theme", vec![t("בהיר", "Light"), t("כהה", "Dark")], th::is_dark() as usize, |i, window, _| {

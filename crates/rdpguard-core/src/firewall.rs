@@ -418,13 +418,19 @@ pub fn enforce() -> Result<bool> {
     };
     let (_, rules, _com) = matched_rules(&mut st)?;
     let remote = scope_remote(scope);
-    let mut fixed = false;
+    let (mut fixed, mut failed) = (false, None);
     for r in rules.iter().filter(|r| drifted(&view(r), Some(&written))) {
+        // One failing rule must not keep the others open.
         // SAFETY: setter on a valid rule with an owned BSTR.
-        unsafe { r.SetRemoteAddresses(&remote) }.context("restoring an RDP firewall rule")?;
-        fixed = true;
+        match unsafe { r.SetRemoteAddresses(&remote) } {
+            Ok(()) => fixed = true,
+            Err(e) => failed = Some(e),
+        }
     }
-    Ok(fixed)
+    match failed {
+        Some(e) => Err(anyhow::Error::new(e).context("restoring an RDP firewall rule")),
+        None => Ok(fixed),
+    }
 }
 
 /// Fail-safe on a controlled stop: keep a lockdown locked, otherwise narrow RDP to the always-on list

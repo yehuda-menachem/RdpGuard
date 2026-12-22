@@ -231,8 +231,8 @@ fn shadow(id: u32, control: bool, cx: &mut App) {
     mstsc(&args, cx);
 }
 
-/// Connect to the server being controlled, or to this machine through 127.0.0.2, to check the listener, the port and the
-/// login end to end.
+/// Connect to the server being controlled, or to this machine through 127.0.0.2, to check the
+/// listener, the port and the login end to end.
 fn test_session(port: u16, cx: &mut App) {
     if let Some(h) = remote_host(cx) {
         let h = if h.contains(':') { format!("[{h}]") } else { h };

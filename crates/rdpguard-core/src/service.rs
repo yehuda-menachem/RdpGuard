@@ -152,17 +152,17 @@ impl RuleGuard {
         self.checked = Some(std::time::Instant::now());
         // Both run whatever the other one says; the first error is reported.
         let ssh = crate::sshd::sync();
-        match firewall::enforce().and_then(|fixed| ssh.map(|()| fixed)) {
-            Ok(fixed) => {
-                self.last_err.clear();
-                if fixed {
-                    crate::warn!("The RDP firewall rules were changed outside RdpGuard; the current scope was put back");
-                    if self.alerted.is_none_or(|t| t.elapsed() >= Self::ALERT_EVERY) {
-                        self.alerted = Some(std::time::Instant::now());
-                        telegram::alert("RdpGuard: the RDP firewall rules were changed outside RdpGuard and have been restored");
-                    }
-                }
+        let rdp = firewall::enforce();
+        // Before the errors: an SSH problem must not hide a change of the RDP rules.
+        if matches!(rdp, Ok(true)) {
+            crate::warn!("The RDP firewall rules were changed outside RdpGuard; the current scope was put back");
+            if self.alerted.is_none_or(|t| t.elapsed() >= Self::ALERT_EVERY) {
+                self.alerted = Some(std::time::Instant::now());
+                telegram::alert("RdpGuard: the RDP firewall rules were changed outside RdpGuard and have been restored");
             }
+        }
+        match rdp.and(ssh) {
+            Ok(()) => self.last_err.clear(),
             Err(e) => {
                 let msg = format!("{e:#}");
                 if msg != self.last_err {

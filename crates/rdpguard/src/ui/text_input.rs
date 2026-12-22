@@ -261,9 +261,9 @@ impl TextInput {
             return self.content.len();
         }
         let off = self.display_offset();
-        line.closest_index_for_x(position.x - bounds.left() - self.last_shift)
-            .saturating_sub(off)
-            .min(self.content.len())
+        let index = line.closest_index_for_x(position.x - bounds.left() - self.last_shift).saturating_sub(off);
+        // A masked Hebrew letter is two asterisks: a click between them is not a character boundary.
+        self.content.floor_char_boundary(index)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {

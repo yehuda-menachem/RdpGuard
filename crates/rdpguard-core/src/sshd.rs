@@ -142,10 +142,13 @@ pub fn set(on: bool) -> Result<RemoteAccessView> {
     if on {
         // Rules first, so SSH is never reachable from outside, not even while it starts.
         write_rules()?;
+        // Automatic only once it runs: after a failed start the rules are removed below, and sshd must
+        // not come up without them at the next boot.
         let started = powershell(
             "if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { \
                Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null }; \
-             Set-Service sshd -StartupType Automatic; Start-Service sshd",
+             Set-Service sshd -StartupType Manual; Start-Service sshd; \
+             Set-Service sshd -StartupType Automatic",
         )
         .context("turning on the Windows OpenSSH Server");
         if let Err(e) = started.and_then(|()| store::set_remote_access(true)) {
