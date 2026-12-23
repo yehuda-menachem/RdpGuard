@@ -82,6 +82,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **README rewrite (2026-12-23)**: written by the rules of [readme-skill](https://github.com/Omer-Dahan/readme-skill), with every claim checked against the code. Pictures are in `docs/screenshots` (demo mode, `tools/shoot-all.ps1`). `cargo test --workspace` needs `RDPGUARD_NO_ELEVATE=1`, otherwise the UI crate's test exe asks for elevation (error 740). Open: there is no `LICENSE` file, although `Cargo.toml` declares MIT.
 - **Scrolling fix, remote control page, mouse side buttons (2026-12-23)**: UI crate only.
   - Scrolling: after clicking a control (e.g. "Check" at the bottom of the RDP page) the page could not be scrolled away from it. GPUI calls `on_focused_bounds` on every frame while a control has focus, so `kit::reveal` kept pulling the page back. It now acts once per focus move that asks for it (`kit::reveal_focus`: Tab / Shift+Tab, and a new row in the address lists). "Add address" also really focuses the new row now: `Root` used to take the focus back before the row was drawn.
   - The "Remote computer" page is now "Remote control" (שליטה מרחוק), and the Telegram bot's settings moved to it from Settings (`ui/telegram.rs`), with their own Save. `SetSettings` takes the settings whole, so both pages read the current settings again before saving and replace only their own part.
