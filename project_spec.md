@@ -82,6 +82,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.2, one window per user (2026-12-23)**: every start of the desktop icon opened another copy with its own tray icon, because closing the window only hides it. `tray::claim_instance` now creates the named event `Local\RdpGuardShowWindow`; a second start signals it and exits, and the running copy shows its window (also when minimized: the tray's "Show" did not restore a minimized window before). One UI per Windows session. Demo mode is exempt. A failed tray icon no longer stops the loop that shows the window.
 - **1.1.1 (2026-12-23)**: version bump for the release with the new icon. No change in behavior.
 - **README (2026-12-23)**: Quick Start now begins with the ready installer from the Releases page; building from source is the second way. The icon script is documented under Development.
 - **New app icon, "time window" (2026-12-23)**: the RDP chevrons inside a ring that shows the time left. Replaces the generic monitor (`remote-desktop.ico/.png`, removed).

@@ -744,7 +744,16 @@ impl Render for Root {
 // ---------------------------------------------------------------- entry
 
 pub fn run() {
-    gpui_platform::application().run(|cx: &mut App| {
+    // Demo windows (screenshots) may run next to the real one.
+    let show_request = if demo::enabled() {
+        None
+    } else {
+        match tray::claim_instance() {
+            tray::Instance::First(event) => event,
+            tray::Instance::AlreadyRunning => return,
+        }
+    };
+    gpui_platform::application().run(move |cx: &mut App| {
         // RDPGUARD_PAGE=lists|sessions|bans|settings|diag|logs opens that page first (dev screenshots).
         let first_page = match std::env::var("RDPGUARD_PAGE").unwrap_or_default().as_str() {
             "lists" => Page::Lists,
@@ -800,7 +809,7 @@ pub fn run() {
             )
             .expect("open the main window");
 
-        tray::install(cx, window);
+        tray::install(cx, window, show_request);
         load_settings(cx);
         check_service_binary(cx);
 
