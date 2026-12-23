@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="crates/rdpguard/icons/remote-desktop.png" width="72" alt="RdpGuard icon">
+<img src="crates/rdpguard/icons/rdpguard.svg" width="72" alt="RdpGuard icon">
 
 ### RdpGuard
 
