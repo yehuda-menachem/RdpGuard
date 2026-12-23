@@ -82,6 +82,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.5, short explanations (2026-12-23)**: settings that had only a technical name now have one line that says what happens (time limits, connection limit, one session per user, everything shared between the computers, minimum encryption, automatic banning, lockout counter, SSH fingerprint). Clearer lines for the start program, AVC444, keep-alive, licensing, security layer, NLA and the local range. Text only, no change in behavior.
 - **1.1.4, more of the same kind (2026-12-23)**: a review of every place that reads settings from Windows and saves them back.
   - RDP page: when an unconfirmed change was undone after 3 minutes, an open page kept showing the undone values, and the next click sent them again (a wrong port, for example). It now reloads when the pending change appears, is confirmed or is undone.
   - RDP page: every save sends all fields, so a second click before the first reply undid the first. A click is now ignored until the reply arrives, and `rdpextras::set` is serialized in the service.

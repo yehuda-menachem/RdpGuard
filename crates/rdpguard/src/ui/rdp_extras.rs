@@ -272,10 +272,14 @@ impl Render for RdpExtrasPanel {
         let i = &self.inputs;
         let limits = kit::group(t("הגבלות זמן", "Time limits"))
             .child(kit::stack(vec![
-                limit(kit::setting(t("ניתוק אחרי חוסר פעילות", "Disconnect when idle for")), &i.idle, minutes(), "idle_limit"),
-                limit(kit::setting(t("סגירת סשן שהתנתק, אחרי", "Close a disconnected session after")), &i.disconnected, minutes(), "disconnected_limit"),
-                limit(kit::setting(t("אורך סשן מרבי", "Longest session")), &i.session, minutes(), "session_limit"),
-                limit(kit::setting(t("מספר חיבורים מרבי", "Most connections at once")), &i.max_conn, t("חיבורים", "users"), "max_connections"),
+                limit(kit::setting(t("ניתוק אחרי חוסר פעילות", "Disconnect when idle for"))
+                    .sub(t("כשאף אחד לא מזיז עכבר או מקליד. ריק: לא מתנתק", "When nobody moves the mouse or types. Empty: never")), &i.idle, minutes(), "idle_limit"),
+                limit(kit::setting(t("סגירת סשן שהתנתק, אחרי", "Close a disconnected session after"))
+                    .sub(t("סוגרת גם את התוכניות שנשארו פתוחות. מה שלא נשמר אובד", "Closes its open programs too. Unsaved work is lost")), &i.disconnected, minutes(), "disconnected_limit"),
+                limit(kit::setting(t("אורך סשן מרבי", "Longest session"))
+                    .sub(t("מהרגע שהתחברו, גם באמצע עבודה. ריק: בלי הגבלה", "From the moment of signing in, even mid-work. Empty: no limit")), &i.session, minutes(), "session_limit"),
+                limit(kit::setting(t("מספר חיבורים מרבי", "Most connections at once"))
+                    .sub(t("מי שמתחבר מעבר למספר הזה נדחה. ריק: בלי הגבלה", "Anyone past this number is refused. Empty: no limit")), &i.max_conn, t("חיבורים", "users"), "max_connections"),
             ]))
             .when(!limits_locked, |d| d.child(save_row(save_limits)));
         let sessions = kit::group(t("סשנים", "Sessions")).child(kit::stack(vec![
@@ -286,7 +290,8 @@ impl Render for RdpExtrasPanel {
                 end_on_limit,
                 "end_on_limit"
             ),
-            flip!("rdpx-single", kit::setting(t("סשן אחד לכל משתמש", "One session per user")), single_session_per_user, "single_session"),
+            flip!("rdpx-single", kit::setting(t("סשן אחד לכל משתמש", "One session per user"))
+                    .sub(t("התחברות נוספת חוזרת לאותו סשן. כבוי: נפתח סשן חדש", "Signing in again returns to the same session. Off: a new one opens")), single_session_per_user, "single_session"),
             kit::setting(t("צפייה והשתלטות של מנהל", "Admin viewing and control"))
                 .sub(t("מה מותר למנהל לעשות בסשן של משתמש אחר (Shadow)", "What an admin may do in another user's session (shadowing)"))
                 .end(shadow),
@@ -320,16 +325,23 @@ impl Render for RdpExtrasPanel {
         });
         let redirection = kit::group(t("מה עובר בין המחשבים", "Shared between the computers"))
             .child(kit::stack(vec![
-                flip!("rdpx-clip", kit::setting(t("לוח העתקה", "Clipboard")), clipboard, "clipboard"),
-                flip!("rdpx-drives", kit::setting(t("כוננים", "Drives")), drives, "drives"),
-                flip!("rdpx-printers", kit::setting(t("מדפסות", "Printers")), printers, "printers"),
-                flip!("rdpx-audio", kit::setting(t("שמע", "Sound")), audio, "audio"),
-                flip!("rdpx-mic", kit::setting(t("מיקרופון", "Microphone")), audio_capture, "audio_capture"),
-                flip!("rdpx-com", kit::setting(t("יציאות COM", "COM ports")), com_ports, "com_ports"),
-                flip!("rdpx-pnp", kit::setting(t("התקני USB ו-Plug and Play", "USB and Plug and Play devices")), pnp, "pnp"),
+                flip!("rdpx-clip", kit::setting(t("לוח העתקה", "Clipboard"))
+                    .sub(t("העתקה והדבקה בין השרת למחשב של מי שמתחבר", "Copy and paste between the server and the user's own computer")), clipboard, "clipboard"),
+                flip!("rdpx-drives", kit::setting(t("כוננים", "Drives"))
+                    .sub(t("הכוננים של מי שמתחבר מופיעים בשרת, להעברת קבצים", "The user's own drives appear on the server, to move files")), drives, "drives"),
+                flip!("rdpx-printers", kit::setting(t("מדפסות", "Printers"))
+                    .sub(t("הדפסה מהשרת במדפסת של מי שמתחבר", "Print from the server on the user's own printer")), printers, "printers"),
+                flip!("rdpx-audio", kit::setting(t("שמע", "Sound"))
+                    .sub(t("הצלילים של השרת נשמעים אצל מי שמתחבר", "The server's sound plays on the user's computer")), audio, "audio"),
+                flip!("rdpx-mic", kit::setting(t("מיקרופון", "Microphone"))
+                    .sub(t("תוכנות בשרת יכולות להקליט מהמיקרופון של מי שמתחבר", "Programs on the server can record from the user's microphone")), audio_capture, "audio_capture"),
+                flip!("rdpx-com", kit::setting(t("יציאות COM", "COM ports"))
+                    .sub(t("לציוד ישן בחיבור טורי, כמו משקל או קורא ברקוד", "For older serial devices, such as a scale or a barcode reader")), com_ports, "com_ports"),
+                flip!("rdpx-pnp", kit::setting(t("התקני USB ו-Plug and Play", "USB and Plug and Play devices"))
+                    .sub(t("התקנים שמחוברים אצל מי שמתחבר, כמו מצלמה", "Devices plugged in on the user's side, such as a camera")), pnp, "pnp"),
             ]));
         let program = kit::group(t("תוכנה במקום שולחן העבודה", "Program instead of the desktop")).child(
-            kit::setting(t("קובץ התוכנה", "Program file")).icon(Icon::Page).sub(t("ריק: שולחן עבודה רגיל", "Empty: the normal desktop")).card(if program_locked {
+            kit::setting(t("קובץ התוכנה", "Program file")).icon(Icon::Page).sub(t("רק היא נפתחת, לכל מי שמתחבר, גם למנהלים. ריק: שולחן עבודה רגיל", "Only it opens, for everyone, admins too. Empty: the normal desktop")).card(if program_locked {
                 locked_by_policy()
             } else {
                 row().items_center().gap(px(th::S_8)).child(div().w(px(260.)).child(self.inputs.program.clone())).child(save_program)
@@ -417,7 +429,8 @@ impl Render for RdpExtrasPanel {
             .child(kit::stack(vec![
                 kit::setting(t("ניסיונות עד נעילה", "Attempts before locking")).sub(t("0 מכבה את הנעילה", "0 turns locking off")).end(kit::number(i.lk_threshold.clone(), t("ניסיונות", "attempts"))),
                 kit::setting(t("אורך הנעילה", "Lock for")).sub(t("0: עד שמנהל משחרר", "0: until an admin unlocks it")).end(kit::number(i.lk_duration.clone(), minutes())),
-                kit::setting(t("איפוס המונה אחרי", "Reset the count after")).end(kit::number(i.lk_window.clone(), minutes())),
+                kit::setting(t("איפוס המונה אחרי", "Reset the count after"))
+                    .sub(t("אחרי הזמן הזה בלי טעות, הספירה מתחילה מאפס", "After this long without a mistake, counting starts over")).end(kit::number(i.lk_window.clone(), minutes())),
             ]))
             .child(save_row(save_lockout))
             .child(kit::note(t(
@@ -480,9 +493,9 @@ impl Render for RdpExtrasPanel {
         let licensing = self.licensing.as_ref().map(licensing_view);
         let performance = kit::group(t("ביצועים", "Performance")).child(kit::stack(vec![
             flip!("rdpx-udp", kit::setting(t("חיבור UDP", "UDP transport")).sub(t("תמונה חלקה יותר ברשת איטית", "Smoother picture over a slow network")), udp, "udp"),
-            flip!("rdpx-avc", kit::setting(t("קידוד AVC444", "AVC444 encoding")).sub(t("צבע חד יותר, בעזרת כרטיס המסך", "Sharper color, using the graphics card")), avc444, "avc444"),
+            flip!("rdpx-avc", kit::setting(t("קידוד AVC444", "AVC444 encoding")).sub(t("טקסט וצבעים חדים יותר. מנסה להשתמש בכרטיס המסך של השרת", "Sharper text and color. Tries to use the server's graphics card")), avc444, "avc444"),
             kit::setting(t("בדיקת חיבור חי (Keep-alive)", "Keep-alive check"))
-                .sub(t("משחרר חיבורים שנפלו. ריק: כבוי", "Frees connections that dropped. Empty: off"))
+                .sub(t("כל כמה זמן לבדוק שהצד השני עוד מחובר, ולשחרר חיבור שנפל. ריק: כבוי", "How often to check the other side is still there, and free a dropped connection. Empty: off"))
                 .end(if locked("keep_alive") { locked_by_policy() } else { row().items_center().gap(px(th::S_8)).child(kit::number(self.inputs.keep_alive.clone(), minutes())).child(save_keep) }),
         ]));
         let sign_in = kit::group(t("מסך הכניסה", "Sign-in screen")).child(kit::stack(vec![flip!(
@@ -501,7 +514,7 @@ impl Render for RdpExtrasPanel {
             .child(
                 kit::setting(t("רישוי", "Licensing"))
                     .icon(Icon::Tag)
-                    .sub(t("תפקיד השרת וסוג הרישיונות", "The server's role and license type"))
+                    .sub(t("האם השרת מוכן ליותר משני מחוברים במקביל, ואיזה רישיון מוגדר", "Whether the server is set up for more than two people at once, and the license type"))
                     .card(row().items_center().gap(px(th::S_8)).children(self.licensing_busy.then(|| kit::busy_dot("rdpx-lic-busy", th::signal()))).child(check_licensing)),
             )
             .children(licensing);

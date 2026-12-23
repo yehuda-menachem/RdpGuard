@@ -270,11 +270,11 @@ impl Render for Rdp {
             .child(
                 kit::setting(t("זיהוי לפני התחברות (NLA)", "Network Level Authentication (NLA)"))
                     .icon(Icon::Shield)
-                    .sub(t("הסיסמה נבדקת לפני שהשרת פותח סשן", "The password is checked before the server opens a session"))
+                    .sub(t("הסיסמה נבדקת לפני שהשרת פותח סשן. מומלץ להשאיר פועל", "The password is checked before the server opens a session. Best left on"))
                     .card(nla),
             )
-            .child(kit::setting(t("שכבת אבטחה", "Security layer")).icon(Icon::Key).sub(t("איך השרת מזדהה ומצפין", "How the server identifies itself and encrypts")).card(security))
-            .child(kit::setting(t("הצפנה מינימלית", "Minimum encryption")).icon(Icon::Lock).card(encryption))
+            .child(kit::setting(t("שכבת אבטחה", "Security layer")).icon(Icon::Key).sub(t("איך השרת מזדהה ומצפין. TLS הוא הבטוח ביותר", "How the server identifies itself and encrypts. TLS is the safest")).card(security))
+            .child(kit::setting(t("הצפנה מינימלית", "Minimum encryption")).icon(Icon::Lock).sub(t("רמה גבוהה עלולה לחסום מחשבים ישנים מאוד", "A high level may refuse very old computers")).card(encryption))
             .child(kit::note(t(
                 "שינוי כאן חל על חיבורים חדשים, וחוזר לקדמותו אם לא תאשר אותו תוך 3 דקות.",
                 "A change here applies to new connections, and is undone unless you confirm it within 3 minutes.",

@@ -320,7 +320,8 @@ impl Remote {
                 ];
                 rows.extend(v.fingerprint.as_ref().map(|f| {
                     // Compared character by character with the other computer's screen, hence monospace.
-                    kit::setting(t("טביעת אצבע", "Fingerprint")).end(kit::mono(f.clone()))
+                    kit::setting(t("טביעת אצבע", "Fingerprint"))
+                    .sub(t("בחיבור הראשון, השווה למה שמוצג במחשב השני", "On the first connection, compare it with the other computer")).end(kit::mono(f.clone()))
                 }));
                 c.child(kit::stack(rows))
             })

@@ -278,7 +278,7 @@ impl SettingsPage {
                     kit::Spot::LocalRange,
                     kit::setting(t("טווח הרשת המקומית", "Local network range"))
                         .icon(Icon::Network)
-                        .sub(t(format!("למשל {} או כתובת בודדת", kit::ltr("10.0.0.0/8")), "For example 10.0.0.0/8, or a single address"))
+                        .sub(t(format!("המחשבים שנחשבים קרובים. למשל {}", kit::ltr("192.168.1.0/24")), "The computers that count as nearby. For example 192.168.1.0/24"))
                         .err(range_error(&range))
                         .card(div().w(px(270.)).child(self.inputs.range.clone())),
                 ),
@@ -301,9 +301,11 @@ impl SettingsPage {
         let minutes = || t("דקות", "minutes");
         let i = &self.inputs;
         let numbers = kit::stack(vec![
-            num(kit::setting(t("ניסיונות עד חסימה", "Failures before a ban")), &i.threshold, 1, t("ניסיונות", "attempts"), cx),
-            num(kit::setting(t("בתוך", "Within")), &i.window, 1, minutes(), cx),
-            num(kit::setting(t("אורך החסימה", "Ban for")).sub(t("0: לתמיד", "0: for good")), &i.ban, 0, minutes(), cx),
+            num(kit::setting(t("ניסיונות עד חסימה", "Failures before a ban"))
+                    .sub(t("כמה סיסמאות שגויות מאותה כתובת", "Wrong passwords from the same address")), &i.threshold, 1, t("ניסיונות", "attempts"), cx),
+            num(kit::setting(t("בתוך", "Within"))
+                    .sub(t("ניסיונות ישנים יותר לא נספרים", "Older attempts are not counted")), &i.window, 1, minutes(), cx),
+            num(kit::setting(t("אורך החסימה", "Ban for")).sub(t("אחריה הכתובת משתחררת לבד. 0: לתמיד", "Then the address is freed by itself. 0: for good")), &i.ban, 0, minutes(), cx),
         ]);
         kit::group(t("חסימה אוטומטית", "Automatic banning"))
             .child(
