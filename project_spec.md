@@ -82,6 +82,13 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.4, more of the same kind (2026-12-23)**: a review of every place that reads settings from Windows and saves them back.
+  - RDP page: when an unconfirmed change was undone after 3 minutes, an open page kept showing the undone values, and the next click sent them again (a wrong port, for example). It now reloads when the pending change appears, is confirmed or is undone.
+  - RDP page: every save sends all fields, so a second click before the first reply undid the first. A click is now ignored until the reply arrives, and `rdpextras::set` is serialized in the service.
+  - RDP page: flipping a switch wiped a limit, program or port that was typed but not saved.
+  - `rdpconfig::check`: NLA together with the legacy security layer, when already set by Windows or a policy, no longer blocks changing the port or turning RDP on or off.
+  - An invalid address or local range already on disk no longer blocks other edits of the list (CLI) or other settings (Telegram, language). New invalid values are still refused.
+- **1.1.3, RDP options on a server (2026-12-23)**: on a Windows Server every switch in the lower part of the RDP page (AVC444, redirection, keep-alive and so on) failed with "Maximum connections must be 1 to 100000". `rdpextras::check` tested all fields on every save, also ones the user did not touch, and the server held a larger connection limit. Now only changed fields are checked, and 999999 (how Windows Server writes "unlimited") is read as no limit.
 - **1.1.2, one window per user (2026-12-23)**: every start of the desktop icon opened another copy with its own tray icon, because closing the window only hides it. `tray::claim_instance` now creates the named event `Local\RdpGuardShowWindow`; a second start signals it and exits, and the running copy shows its window (also when minimized: the tray's "Show" did not restore a minimized window before). One UI per Windows session. Demo mode is exempt. A failed tray icon no longer stops the loop that shows the window.
 - **1.1.1 (2026-12-23)**: version bump for the release with the new icon. No change in behavior.
 - **README (2026-12-23)**: Quick Start now begins with the ready installer from the Releases page; building from source is the second way. The icon script is documented under Development.

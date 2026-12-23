@@ -19,6 +19,8 @@ const SYSTEM_POLICY_KEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion
 /// Time limits are stored in milliseconds in a DWORD: about 49 days at most.
 pub const MAX_LIMIT_MINUTES: u32 = 71_000;
 const UNLIMITED_INSTANCES: u32 = u32::MAX;
+/// "Unlimited" as Windows Server and the Group Policy editor write it.
+const UNLIMITED_INSTANCES_SERVER: u32 = 999_999;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShadowMode {
@@ -137,6 +139,11 @@ pub fn is_server() -> bool {
 
 // ---------------------------------------------------------------- read
 
+/// MaxInstanceCount as a limit; None = unlimited.
+fn connection_limit(raw: Option<u32>) -> Option<u32> {
+    raw.filter(|v| !matches!(*v, 0 | UNLIMITED_INSTANCES | UNLIMITED_INSTANCES_SERVER))
+}
+
 /// A limit: the policy value wins; else the listener's own value when it does not inherit the
 /// per-user setting. 0 = no limit.
 fn read_limit(name: PCWSTR, inherit: PCWSTR, policy: &str) -> Option<u32> {
@@ -176,7 +183,7 @@ pub fn read() -> RdpExtras {
         single_session_per_user: policy_dword("fSingleSessionPerUser")
             .or_else(|| reg::dword(TS_KEY, w!("fSingleSessionPerUser")))
             .is_some_and(|v| v == 1),
-        max_connections: max.filter(|&v| v != UNLIMITED_INSTANCES && v != 0),
+        max_connections: connection_limit(max),
         shadow: shadow.map_or(ShadowMode::ControlWithConsent, ShadowMode::from_reg),
         clipboard: read_allowed(w!("fDisableClip"), "fDisableClip"),
         drives: read_allowed(w!("fDisableCdm"), "fDisableCdm"),
@@ -227,34 +234,37 @@ fn changed(a: &RdpExtras, b: &RdpExtras) -> Vec<&'static str> {
     .collect()
 }
 
+/// Only the changed fields: a value Windows or another tool already set may lie outside our ranges,
+/// and must not block a change of something else.
 fn check(new: &RdpExtras, cur: &RdpExtras, locked: &[String], program_exists: impl Fn(&str) -> bool) -> Result<()> {
-    for (name, v) in [
-        ("idle", new.idle_limit_min),
-        ("disconnected", new.disconnected_limit_min),
-        ("session", new.session_limit_min),
+    let diff = changed(new, cur);
+    for (field, name, v) in [
+        ("idle_limit", "idle", new.idle_limit_min),
+        ("disconnected_limit", "disconnected", new.disconnected_limit_min),
+        ("session_limit", "session", new.session_limit_min),
     ] {
-        if let Some(m) = v {
+        if let Some(m) = v.filter(|_| diff.contains(&field)) {
             if !(1..=MAX_LIMIT_MINUTES).contains(&m) {
                 bail!("The {name} limit must be 1 to {MAX_LIMIT_MINUTES} minutes.");
             }
         }
     }
-    if new.max_connections.is_some_and(|m| !(1..=100_000).contains(&m)) {
+    if diff.contains(&"max_connections") && new.max_connections.is_some_and(|m| !(1..=100_000).contains(&m)) {
         bail!("Maximum connections must be 1 to 100000.");
     }
-    if new.keep_alive_min.is_some_and(|m| !(1..=999).contains(&m)) {
+    if diff.contains(&"keep_alive") && new.keep_alive_min.is_some_and(|m| !(1..=999).contains(&m)) {
         bail!("The keep-alive interval must be 1 to 999 minutes.");
     }
-    if let Some(p) = &new.initial_program {
+    if let Some(p) = new.initial_program.as_ref().filter(|_| diff.contains(&"initial_program")) {
         let p = p.trim();
         if p.len() > 260 || p.contains(['"', '\0']) || !p.to_ascii_lowercase().ends_with(".exe") {
             bail!("The start program must be the full path of an .exe file, without quotes or arguments.");
         }
-        if new.initial_program != cur.initial_program && !program_exists(p) {
+        if !program_exists(p) {
             bail!("The start program {p} does not exist.");
         }
     }
-    if let Some(f) = changed(new, cur).into_iter().find(|f| locked.iter().any(|l| l == f)) {
+    if let Some(f) = diff.into_iter().find(|f| locked.iter().any(|l| l == f)) {
         bail!("'{f}' is set by Group Policy on this machine; change it there.");
     }
     Ok(())
@@ -361,8 +371,12 @@ fn write(new: &RdpExtras, diff: &[&str]) -> Result<()> {
     result
 }
 
+// Serializes `set`: each one reads the current values, compares and writes.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Apply the fields of `new` that differ from the current settings.
 pub fn set(new: RdpExtras) -> Result<RdpExtrasView> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cur = read();
     let diff = changed(&new, &cur);
     if diff.is_empty() {
@@ -446,6 +460,22 @@ mod tests {
         for f in diff.iter().filter(|f| **f != "hide_last_user") {
             assert!(FIELDS.iter().any(|(n, _)| n == f), "{f} missing from FIELDS");
         }
+    }
+
+    #[test]
+    fn values_set_elsewhere_do_not_block_other_changes() {
+        assert_eq!(connection_limit(Some(999_999)), None);
+        assert_eq!(connection_limit(Some(u32::MAX)), None);
+        assert_eq!(connection_limit(Some(5)), Some(5));
+        let cur = RdpExtras {
+            idle_limit_min: Some(MAX_LIMIT_MINUTES + 500),
+            max_connections: Some(500_000),
+            keep_alive_min: Some(5_000),
+            initial_program: Some("app.exe /arg".into()),
+            ..base()
+        };
+        assert!(check(&RdpExtras { avc444: true, ..cur.clone() }, &cur, &[], |_| false).is_ok());
+        assert!(check(&RdpExtras { max_connections: Some(500_001), ..cur.clone() }, &cur, &[], |_| false).is_err());
     }
 
     #[test]

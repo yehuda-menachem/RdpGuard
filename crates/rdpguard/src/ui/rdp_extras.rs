@@ -35,6 +35,8 @@ pub struct RdpExtrasPanel {
     error: Option<SharedString>,
     inputs: Inputs,
     was_visible: bool,
+    /// A change is on its way to the service.
+    busy: bool,
 }
 
 fn input(he: &str, en: &str, cx: &mut Context<RdpExtrasPanel>) -> Entity<TextInput> {
@@ -88,6 +90,7 @@ impl RdpExtrasPanel {
             error: None,
             inputs,
             was_visible: false,
+            busy: false,
         }
     }
 
@@ -125,16 +128,23 @@ impl RdpExtrasPanel {
 
     fn show(&mut self, v: RdpExtrasView, cx: &mut Context<Self>) {
         let e = &v.extras;
-        let put = |i: &Entity<TextInput>, val: Option<u32>, cx: &mut Context<Self>| {
-            i.update(cx, |i, cx| i.set_text(val.map(|n| n.to_string()).unwrap_or_default(), cx))
+        let old = self.view.as_ref().map(|v| &v.extras);
+        // Only values that changed: flipping a switch must not wipe a limit being typed.
+        let put = |i: &Entity<TextInput>, get: fn(&RdpExtras) -> String, cx: &mut Context<Self>| {
+            let text = get(e);
+            if old.map(get).as_ref() != Some(&text) {
+                i.update(cx, |i, cx| i.set_text(text, cx))
+            }
         };
-        put(&self.inputs.idle, e.idle_limit_min, cx);
-        put(&self.inputs.disconnected, e.disconnected_limit_min, cx);
-        put(&self.inputs.session, e.session_limit_min, cx);
-        put(&self.inputs.max_conn, e.max_connections, cx);
-        put(&self.inputs.keep_alive, e.keep_alive_min, cx);
-        let program = e.initial_program.clone().unwrap_or_default();
-        self.inputs.program.update(cx, |i, cx| i.set_text(program, cx));
+        fn num(n: Option<u32>) -> String {
+            n.map(|n| n.to_string()).unwrap_or_default()
+        }
+        put(&self.inputs.idle, |e| num(e.idle_limit_min), cx);
+        put(&self.inputs.disconnected, |e| num(e.disconnected_limit_min), cx);
+        put(&self.inputs.session, |e| num(e.session_limit_min), cx);
+        put(&self.inputs.max_conn, |e| num(e.max_connections), cx);
+        put(&self.inputs.keep_alive, |e| num(e.keep_alive_min), cx);
+        put(&self.inputs.program, |e| e.initial_program.clone().unwrap_or_default(), cx);
         self.view = Some(v);
         self.error = None;
     }
@@ -152,9 +162,14 @@ impl RdpExtrasPanel {
     }
 }
 
+/// Ignored while another change is on its way: `new` carries every field, so it would undo that one.
 fn apply(this: WeakEntity<RdpExtrasPanel>, new: RdpExtras, cx: &mut App) {
+    if !this.update(cx, |s, _| !std::mem::replace(&mut s.busy, true)).unwrap_or(false) {
+        return;
+    }
     call(cx, Request::SetRdpExtras(new), move |r, cx| {
         let _ = this.update(cx, |s, cx| {
+            s.busy = false;
             match r {
                 Ok(Response::RdpExtras(v)) => {
                     toast(cx, t("נשמר. חל על חיבורים חדשים.", "Saved. Applies to new connections."), ToastKind::Ok);

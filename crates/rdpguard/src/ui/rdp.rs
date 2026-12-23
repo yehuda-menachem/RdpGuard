@@ -16,6 +16,8 @@ pub struct Rdp {
     port: Entity<TextInput>,
     busy: bool,
     was_visible: bool,
+    /// The unconfirmed change last seen in the status.
+    pending: Option<chrono::DateTime<chrono::Utc>>,
     extras: Entity<super::rdp_extras::RdpExtrasPanel>,
 }
 
@@ -25,9 +27,13 @@ impl Rdp {
         cx.observe(&store, |this, _, cx| {
             let st = this.store.read(cx);
             let visible = st.page == Page::Rdp && st.service == ServiceStatus::Running;
-            if visible && !this.was_visible {
+            // The service may undo an unconfirmed change by itself. Without a fresh read, the next
+            // click here would send the undone values again.
+            let pending = st.status.as_ref().and_then(|s| s.rdp_pending_until);
+            if visible && (!this.was_visible || pending != this.pending) {
                 this.load(cx);
             }
+            this.pending = pending;
             this.was_visible = visible;
         })
         .detach();
@@ -38,7 +44,7 @@ impl Rdp {
         });
         cx.observe(&port, |_, _, cx| cx.notify()).detach();
         let extras = cx.new(super::rdp_extras::RdpExtrasPanel::new);
-        Rdp { store, view: None, error: None, port, busy: false, was_visible: false, extras }
+        Rdp { store, view: None, error: None, port, busy: false, was_visible: false, pending: None, extras }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -56,8 +62,11 @@ impl Rdp {
     }
 
     fn show(&mut self, v: RdpConfigView, cx: &mut Context<Self>) {
-        let port = v.config.port.to_string();
-        self.port.update(cx, |i, cx| i.set_text(port, cx));
+        // The same port again must not wipe what is being typed.
+        if self.view.as_ref().is_none_or(|old| old.config.port != v.config.port) {
+            let port = v.config.port.to_string();
+            self.port.update(cx, |i, cx| i.set_text(port, cx));
+        }
         self.view = Some(v);
         self.error = None;
     }
@@ -68,11 +77,15 @@ impl Rdp {
 }
 
 /// Send `new` to the service. It applies provisionally; the global banner then asks to confirm.
+/// Ignored while another change is on its way: `new` carries every field, so it would undo that one.
 fn apply(this: WeakEntity<Rdp>, new: RdpConfig, cx: &mut App) {
-    let _ = this.update(cx, |s, cx| {
-        s.busy = true;
+    let free = this.update(cx, |s, cx| {
         cx.notify();
+        !std::mem::replace(&mut s.busy, true)
     });
+    if !free.unwrap_or(false) {
+        return;
+    }
     call(cx, Request::SetRdpConfig(new), move |r, cx| {
         let _ = this.update(cx, |s, cx| {
             s.busy = false;

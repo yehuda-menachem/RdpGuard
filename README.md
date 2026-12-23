@@ -16,7 +16,7 @@ Keeps RDP closed by default, opens it to the addresses you choose for as long as
 
 <br><br>
 
-![Version](https://img.shields.io/badge/Version-1.1.2-555555?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.1.4-555555?style=flat-square)
 ![Language](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10+_x64-0088CC?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Hebrew_RTL_and_English-6E56CF?style=flat-square)

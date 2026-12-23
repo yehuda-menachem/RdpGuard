@@ -279,13 +279,13 @@ fn handle_inner(req: Request) -> Result<Response> {
         Request::ApplyDefaultNow => Response::ApplyDefault(apply_default_now()?),
         Request::GetLists => Response::Lists { white_list: store::white_list(), always_on: store::always_on() },
         Request::SetWhiteList(list) => {
-            check_addresses(&list)?;
+            check_addresses(&list, &store::white_list())?;
             store::set_white_list(&list)?;
             reapply();
             Response::Ok
         }
         Request::SetAlwaysOn(list) => {
-            check_addresses(&list)?;
+            check_addresses(&list, &store::always_on())?;
             store::set_always_on(&list)?;
             reapply();
             Response::Ok
@@ -434,8 +434,14 @@ fn apply_default_now() -> Result<ApplyDefaultOutcome> {
     })
 }
 
-fn check_addresses(list: &[Client]) -> Result<()> {
-    let bad: Vec<&str> = list.iter().map(|c| c.address.as_str()).filter(|a| !validate::is_valid_ipv4(a)).collect();
+/// An invalid address that is already `stored` (an import, a hand-edited file) passes: the firewall
+/// layer skips it, and it must not block adding or removing another one.
+fn check_addresses(list: &[Client], stored: &[Client]) -> Result<()> {
+    let bad: Vec<&str> = list
+        .iter()
+        .map(|c| c.address.as_str())
+        .filter(|a| !validate::is_valid_ipv4(a) && !stored.iter().any(|s| s.address.trim() == a.trim()))
+        .collect();
     if !bad.is_empty() {
         bail!("Invalid IPv4 address(es): {}", bad.join(", "));
     }
@@ -453,14 +459,15 @@ fn reapply() {
 /// deferrals), as in RdpWatcher: saving "Closed" must not leave RDP open until the next window.
 fn set_settings(mut s: Settings) -> Result<Option<ApplyDefaultOutcome>> {
     s.local_network_range = s.local_network_range.trim().to_string();
-    if !validate::is_valid_local_range(&s.local_network_range) {
-        bail!("Invalid local network range: {}", s.local_network_range);
-    }
     if !matches!(s.language.as_str(), "he" | "en") {
         s.language = "he".into();
     }
     let old = store::settings();
-    let new_range = old.local_network_range != s.local_network_range;
+    let new_range = old.local_network_range.trim() != s.local_network_range;
+    // A bad range already on disk is ignored (`store::local_range`); it must not block other settings.
+    if new_range && !validate::is_valid_local_range(&s.local_network_range) {
+        bail!("Invalid local network range: {}", s.local_network_range);
+    }
     if new_range && store::remote_access() {
         crate::sshd::home_bounds(&s.local_network_range)?;
     }
@@ -1007,6 +1014,14 @@ pub fn uninstall() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_bad_address_does_not_block_other_edits() {
+        let c = |a: &str| Client { address: a.into(), name: String::new(), is_open: true };
+        let stored = [c("10.0.0.0/8")];
+        assert!(check_addresses(&[c("10.0.0.0/8"), c("1.2.3.4")], &stored).is_ok());
+        assert!(check_addresses(&[c("*")], &stored).is_err());
+    }
 
     fn ban(ip: &str, mins_ago: i64, permanent: bool) -> Ban {
         let at = Utc::now() - CDuration::minutes(mins_ago);

@@ -152,7 +152,9 @@ fn check(new: &RdpConfig, cur: &RdpConfig, policy: &[String]) -> Result<()> {
     if new.port == 0 {
         bail!("Port 0 is not valid.");
     }
-    if new.nla && new.security == SecurityLayer::Rdp {
+    // Only when this change makes the pair: Windows or a policy may already hold it, and then it must
+    // not block a change of the port or turning RDP on or off.
+    if new.nla && new.security == SecurityLayer::Rdp && (new.nla, new.security) != (cur.nla, cur.security) {
         bail!("NLA needs the Negotiate or TLS security layer.");
     }
     if let Some(f) = changed(new, cur).into_iter().find(|f| policy.iter().any(|p| p == f)) {
@@ -305,6 +307,8 @@ mod tests {
         assert!(check(&RdpConfig { port: 0, ..cur }, &cur, &[]).is_err());
         assert!(check(&RdpConfig { security: SecurityLayer::Rdp, ..cur }, &cur, &[]).is_err());
         assert!(check(&RdpConfig { security: SecurityLayer::Rdp, nla: false, ..cur }, &cur, &[]).is_ok());
+        let odd = RdpConfig { security: SecurityLayer::Rdp, ..cur };
+        assert!(check(&RdpConfig { port: 3390, ..odd }, &odd, &[]).is_ok());
         let gpo = vec!["nla".to_string()];
         assert!(check(&RdpConfig { nla: false, ..cur }, &cur, &gpo).is_err());
         // A policy-locked field that is not being changed does not block other changes.
