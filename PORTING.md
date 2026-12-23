@@ -22,7 +22,7 @@
 - Status is tri-state: null means the rules disagree, or the list is empty.
 - An empty WhiteList while the WhiteList scope is active falls back to always-on + localhost.
 - Lockdown cancels every task. Editing a list during lockdown keeps the lockdown in place.
-- If nothing was saved yet (a fresh install), the fallback scope for re-apply is LocalComputersAndWhiteList.
+- If nothing was saved yet (a fresh install), a re-apply does nothing. (The original fell back to LocalComputersAndWhiteList, which opened RDP because of a list edit.)
 - Up to 200 tasks are kept. A corrupt file is moved to quarantine and replaced with an empty one.
 
 ## Intentional differences

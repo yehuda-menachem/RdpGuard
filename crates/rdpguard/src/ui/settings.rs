@@ -325,14 +325,14 @@ impl SettingsPage {
         kit::group(t("הסרה", "Removal")).child(
             kit::setting(t("הסרת השירות", "Uninstall the service"))
                 .icon(Icon::Server)
-                .sub(t("גישה פתוחה לא תיסגר לבד, והחסימה והבוט ייעצרו", "Open access will not close on its own, and banning and the bot stop"))
+                .sub(t("הגישה תצומצם ל\"מורשים תמיד\", והחסימה והבוט ייעצרו", "Access is limited to \"Always allowed\", and banning and the bot stop"))
                 .card(kit::button("svc-uninstall", t("הסר", "Uninstall"), Variant::DangerQuiet).on_click(cx.listener(|_, _, _, cx| {
                     confirm(
                         cx,
                         t("להסיר את השירות?", "Uninstall the service?"),
                         t(
-                            "השירות ייעצר ויוסר. חוקי חומת האש יישארו כמו שהם עכשיו, ו-RdpGuard לא ישנה אותם עד שתתקין את השירות מחדש.",
-                            "The service is stopped and removed. The firewall rules stay as they are now, and RdpGuard does not change them until you install the service again.",
+                            "השירות ייעצר ויוסר, ורק כתובות ב\"מורשים תמיד\" יוכלו להתחבר. בנעילת חירום הגישה תישאר סגורה לכולם. אם התחברת מרחוק והכתובת שלך לא ברשימה, ייתכן שתינעל בחוץ. אחרי ההסרה אפשר לשנות את הגישה בחומת האש של Windows.",
+                            "The service is stopped and removed, and only addresses in \"Always allowed\" can connect. In an emergency lockdown, access stays closed to everyone. If you are connected remotely and your address is not on the list, you may be locked out. After the removal you can change the access in Windows Firewall.",
                         ),
                         t("הסר את השירות", "Uninstall the service"),
                         true,

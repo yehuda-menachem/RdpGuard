@@ -271,7 +271,7 @@ The setup program installs to Program Files, adds `rdpguard` to the PATH and, un
 - **Uninstall:** use Windows' installed apps list, or `rdpguard service uninstall`. Your lists, settings and logs stay in `%ProgramData%\RdpGuard`.
 
 > [!IMPORTANT]
-> Stopping or uninstalling the service leaves RDP limited to the "always allowed" list, or fully closed during a lockdown.
+> Stopping or uninstalling the service leaves RDP limited to the "always allowed" list, or fully closed during a lockdown. If no scope was ever applied, the rules are left as they were.
 > After uninstalling, set the scope of the Remote Desktop rules yourself in Windows Firewall.
 
 **Remote control of a server.** Turn it on at the server, on the Remote control page or with `rdpguard ssh on`. The first time, Windows may download its OpenSSH Server. Then connect from the app on the other PC with a server administrator's user name, and a password or an SSH key.
@@ -353,8 +353,8 @@ Set `RDPGUARD_NO_ELEVATE` only for development, never for a build you ship. `RDP
 ## 🚧 Known Limitations
 
 - The whitelist and the "always allowed" list take single IPv4 addresses only. Bans also cover IPv6.
-- A fresh install does not apply the default scope by itself. If you edit a list before applying a scope or opening a window, RDP opens to the local network and the whitelist until one of those happens.
-- Every stop of the service, including a reboot or an update, narrows RDP to the "always allowed" list. On a fresh install where no scope was applied yet, it stays that way after the restart.
+- A fresh install does not apply the default scope by itself. Until you apply a scope or open a window, the RDP rules stay as Windows had them, and list edits are saved but change nothing in the firewall. Turning Remote Desktop on in RdpGuard applies the default scope.
+- Every stop of the service, including a reboot or an update, narrows RDP to the "always allowed" list until the service is back. If no scope was applied yet, the rules are not touched.
 - Only one window can be active or scheduled at a time.
 - Automatic banning needs a source address in the logon event. Events without one are skipped.
 - At most 1,000 bans are kept. The oldest temporary bans are dropped first.
@@ -364,6 +364,6 @@ Set `RDPGUARD_NO_ELEVATE` only for development, never for a build you ship. `RDP
 
 ## 📜 License & Credits
 
-Declared as MIT in [Cargo.toml](Cargo.toml).
+RdpGuard is released under the [MIT License](LICENSE).
 
 The interface uses [GPUI](https://github.com/zed-industries/zed) from Zed, in copies with right-to-left text fixes from the [Arke](https://github.com/Koimsurai/Arke) project. They are licensed under Apache-2.0. See [third_party/README.md](third_party/README.md).

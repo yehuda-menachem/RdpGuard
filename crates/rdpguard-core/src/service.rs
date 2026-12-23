@@ -127,7 +127,8 @@ fn serve() {
 
     crate::info!("Service stopping");
     match firewall::revert_for_shutdown() {
-        Ok(()) => crate::info!("Reverted RDP to the safe scope on stop"),
+        Ok(true) => crate::info!("Reverted RDP to the safe scope on stop"),
+        Ok(false) => crate::info!("No RDP scope was applied yet; the firewall rules are left as they are"),
         Err(e) => crate::error!("Failed to revert RDP to safe scope on stop: {e:#}"),
     }
 }
@@ -983,7 +984,8 @@ pub fn binary_outdated() -> bool {
     }
 }
 
-/// Stop and delete the service and remove the brute-force block rule. User data is kept.
+/// Stop and delete the service and remove the brute-force block rule. User data is kept. The stop
+/// narrows RDP to the always-on list (`firewall::revert_for_shutdown`), and it stays that way.
 pub fn uninstall() -> Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
     let s = mgr.open_service(

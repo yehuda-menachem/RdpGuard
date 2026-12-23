@@ -33,7 +33,7 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 - **Scopes:** CloseRdp (always-on list only), RemoteSystems (`*`), WhiteList, LocalComputers, LocalComputersAndWhiteList. Lockdown disables all the rules.
 - **Enforcement:** every 30 s the service compares the RDP rules with what it last wrote (or, in lockdown, checks that none is enabled) and undoes outside changes. A disabled rule outside lockdown is left alone, because it lets nobody in.
 - **Tasks:** a chain of open leg → revert leg. The revert leg reads the default at execution time. Newest first, and only `tasks[0]` matters.
-- **Restart safety:** the persisted state lives in `scope-state.json`. At startup an in-progress window is re-opened. On a controlled stop, RDP is narrowed to always-on without overwriting the persisted intent.
+- **Restart safety:** the persisted state lives in `scope-state.json`. At startup an in-progress window is re-opened. On a controlled stop, RDP is narrowed to always-on without overwriting the persisted intent. Until a first scope is applied, the rules are not RdpGuard's: list edits, restarts and stops leave them alone.
 - **Bans:** a separate block rule (`RdpGuard - Brute-force block`, all protocols). An empty list deletes the rule, because an empty block rule means "block everyone". Local IPs and IPs in the lists are never banned. An IPv6 address is counted and banned as its /64 network; this machine's own /64 is treated as local.
 - **Security:** the data folder ACL allows SYSTEM+Admins only. The pipe has the same ACL plus FIRST_PIPE_INSTANCE. In release builds the client checks that the pipe's PID belongs to the service. Telegram only accepts allowed chat ids, drops messages older than 5 minutes, requires `confirm` for `open all` and `lockdown`, and never writes the token to the log.
 
@@ -64,7 +64,7 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 5. Photograph again after every screen, also at the minimum width and with menus and dialogs open. Compare and fix.
 6. Contrast, keyboard, tests, clippy, "after" pictures, and the rules written down.
 
-The same method and design, for any project and stack, is the Claude skill `windows-native-design`.
+The same method and design, for any project and stack, is written up in the skill `windows-native-design`.
 
 ## Data — `%ProgramData%\RdpGuard`
 
@@ -82,7 +82,11 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
-- **README rewrite (2026-12-23)**: written by the rules of [readme-skill](https://github.com/Omer-Dahan/readme-skill), with every claim checked against the code. Pictures are in `docs/screenshots` (demo mode, `tools/shoot-all.ps1`). `cargo test --workspace` needs `RDPGUARD_NO_ELEVATE=1`, otherwise the UI crate's test exe asks for elevation (error 740). Open: there is no `LICENSE` file, although `Cargo.toml` declares MIT.
+- **Launch fixes (2026-12-23)**:
+  - Fresh install: editing a list or the local range before any scope was applied opened RDP to the local network and the whitelist, with no time limit. `firewall::reapply_current` now does nothing until a scope exists, and `revert_for_shutdown` does not narrow rules RdpGuard never changed. Turning Remote Desktop on applies the default scope (`apply_after_enable`).
+  - Uninstall: the app said the firewall rules stay as they are, but stopping the service narrows RDP to the always-allowed list. The app and the Windows uninstaller now say so and warn about a lockout.
+  - `LICENSE` (MIT) added; the installer also installs it, with GPUI's Apache-2.0 license.
+- **README rewrite (2026-12-23)**: written by the rules of [readme-skill](https://github.com/Omer-Dahan/readme-skill), with every claim checked against the code. Pictures are in `docs/screenshots` (demo mode, `tools/shoot-all.ps1`). `cargo test --workspace` needs `RDPGUARD_NO_ELEVATE=1`, otherwise the UI crate's test exe asks for elevation (error 740).
 - **Scrolling fix, remote control page, mouse side buttons (2026-12-23)**: UI crate only.
   - Scrolling: after clicking a control (e.g. "Check" at the bottom of the RDP page) the page could not be scrolled away from it. GPUI calls `on_focused_bounds` on every frame while a control has focus, so `kit::reveal` kept pulling the page back. It now acts once per focus move that asks for it (`kit::reveal_focus`: Tab / Shift+Tab, and a new row in the address lists). "Add address" also really focuses the new row now: `Root` used to take the focus back before the row was drawn.
   - The "Remote computer" page is now "Remote control" (שליטה מרחוק), and the Telegram bot's settings moved to it from Settings (`ui/telegram.rs`), with their own Save. `SetSettings` takes the settings whole, so both pages read the current settings again before saving and replace only their own part.
