@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="crates/rdpguard/icons/remote-desktop.png" width="72" alt="RdpGuard icon">
+<img src="crates/rdpguard/icons/rdpguard.svg" width="72" alt="RdpGuard icon">
 
 ### RdpGuard
 
@@ -187,7 +187,11 @@ What happens on `rdpguard open whitelist 30`:
 
 ## 🚀 Quick Start
 
-You need 64-bit Windows 10 or later, Rust stable, and the Visual Studio 2022 Build Tools (C++).
+You need 64-bit Windows 10 or later, and administrator rights.
+
+**With the installer.** Download `RdpGuard-<version>-setup.exe` from the [Releases page](https://github.com/yehuda-menachem/RdpGuard/releases/latest) and run it. It is not code-signed, so Windows SmartScreen may warn you: compare the file's SHA-256 with the one in the release notes first. The setup installs the service and adds `rdpguard` to the PATH.
+
+**From source.** This also needs Rust stable and the Visual Studio 2022 Build Tools (C++).
 
 ```powershell
 git clone https://github.com/yehuda-menachem/RdpGuard.git
@@ -198,18 +202,18 @@ cargo build --release -p rdpguard
 > [!WARNING]
 > If you are connected over RDP while setting this up, do not skip the `trusted add` line below, and use the address the server sees you from. Without it you can be locked out when access closes, or when the service stops.
 
-Then, in the project folder, from a terminal running **as Administrator**:
+Built from source? First run `cd target\release`, then `.\rdpguard.exe service install`, and write `.\rdpguard.exe` instead of `rdpguard` below.
+
+Then, from a new terminal running **as Administrator**:
 
 ```powershell
-cd target\release
-.\rdpguard.exe service install
-.\rdpguard.exe trusted add 203.0.113.7 Me          # your own address: always allowed
-.\rdpguard.exe default                             # close RDP to everyone else
-.\rdpguard.exe whitelist add 198.51.100.20 Office
-.\rdpguard.exe open whitelist 30                   # open for 30 minutes, then close again
+rdpguard trusted add 203.0.113.7 Me          # your own address: always allowed
+rdpguard default                             # close RDP to everyone else
+rdpguard whitelist add 198.51.100.20 Office
+rdpguard open whitelist 30                   # open for 30 minutes, then close again
 ```
 
-Run `rdpguard.exe` with no arguments for the desktop app.
+Run `rdpguard` with no arguments for the desktop app, where you can do the same.
 
 ## 🎮 Interactive Workflow
 
@@ -296,7 +300,7 @@ crates/
     main.rs, cli.rs      role selection, command line
     ui/                  desktop app, one file per page
 installer/               Inno Setup script
-tools/                   installer build and screenshot scripts
+tools/                   installer, icon and screenshot scripts
 third_party/             patched GPUI copies (Apache-2.0)
 docs/                    design notes and pictures
 ```
@@ -337,6 +341,8 @@ $env:RDPGUARD_DEMO = 1             # sample data, no service, no firewall change
 Set `RDPGUARD_NO_ELEVATE` only for development, never for a build you ship. `RDPGUARD_DEMO_LANG=en` starts the demo in English, and `RDPGUARD_THEME` takes `light` or `dark`. The variables that pick a page or a home-screen state are in [project_spec.md](project_spec.md).
 
 `tools\shoot-all.ps1 -OutDir <full path>` photographs every page in demo mode. It uses the release build unless you pass `-Exe`.
+
+The icon is drawn in `crates/rdpguard/icons/*.svg`. After editing it, run `python tools/build-icon.py` to rebuild the ICO. It needs Pillow and Microsoft Edge.
 
 ## 💡 Design Decisions / Reliability
 
