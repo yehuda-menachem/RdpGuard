@@ -1,7 +1,7 @@
 //! Active Terminal Services sessions, refreshed every 3 seconds while the page is shown, with
 //! disconnect / log off per session.
 
-use super::kit::{self, Tone, Variant, row};
+use super::kit::{self, Icon, MenuItem, Tone, Variant, ltr, row};
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, theme as th, toast};
 use gpui::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
@@ -52,7 +52,7 @@ impl Sessions {
             }
         })
         .detach();
-        let message = cx.new(|cx| TextInput::new(if is_rtl() { "הודעה למשתמשים…" } else { "Message to users…" }, cx));
+        let message = cx.new(|cx| TextInput::localized("כתוב הודעה…", "Write a message…", cx));
         Sessions { store, list: None, error: None, seq: 0, inflight: false, was_visible: false, message }
     }
 
@@ -100,9 +100,9 @@ impl Sessions {
             )
         } else {
             (
-                t("לנתק את הסשן?", "Disconnect this session?"),
+                t("לנתק את המשתמש?", "Disconnect this session?"),
                 t(
-                    format!("הסשן של {who} ינותק. התוכניות ימשיכו לרוץ והמשתמש יוכל להתחבר מחדש."),
+                    format!("{who} ינותק. התוכניות ימשיכו לרוץ והמשתמש יוכל להתחבר מחדש."),
                     format!("{who}'s session will be disconnected. Programs keep running and the user can reconnect."),
                 ),
                 t("נתק", "Disconnect"),
@@ -123,68 +123,70 @@ impl Sessions {
     }
 
     fn row_cells(s: &SessionInfo, i: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let dash = || div().text_color(th::subtle()).child("—").into_any_element();
         let (state_label, tone) = match s.state.as_str() {
             "Active" => (t("פעיל", "Active"), Tone::Ok),
-            "Disconnected" => (t("מנותק", "Disconnected"), Tone::Warn),
-            "Connected" => (t("מחובר", "Connected"), Tone::Neutral),
+            "Disconnected" => (t("מנותק", "Disconnected"), Tone::Neutral),
+            "Connected" => (t("מחובר", "Connected"), Tone::Ok),
             other => (SharedString::from(other.to_string()), Tone::Neutral),
         };
-        let compact = |b: gpui::Stateful<gpui::Div>| b.h(px(26.)).px(px(th::S_12)).text_size(px(th::FS_12));
-        let weak = cx.weak_entity();
+        // Two facts per cell: the one you scan for, and a quieter one under it.
+        let pair = |top: SharedString, under: SharedString| {
+            kit::col().w_full().min_w(px(0.)).child(wrap(top)).when(!under.is_empty(), |c| c.child(kit::small(under))).into_any_element()
+        };
+        let user = if s.user.is_empty() { t("אין משתמש", "No user") } else { s.user.clone().into() };
+        let from = match (s.client_name.is_empty(), s.client_address.is_empty()) {
+            (true, true) => pair(t("המחשב עצמו", "At the computer"), SharedString::default()),
+            (true, false) => pair(ltr(&s.client_address).into(), SharedString::default()),
+            (false, _) => pair(s.client_name.clone().into(), ltr(&s.client_address).into()),
+        };
+        // One visible action, the harmless one. The rest, log off last, wait in the menu.
+        let (weak, s1, s2, id) = (cx.weak_entity(), s.clone(), s.clone(), s.id);
+        let mut items: Vec<(MenuItem, Act)> = Vec::new();
+        if !s.user.is_empty() {
+            items.push((MenuItem::new(t("שלח את ההודעה", "Send the message")), Act::Message));
+            // Shadowing your own session is not possible.
+            if Some(id) != own_session(cx) {
+                items.push((MenuItem::new(t("צפה במסך", "View the screen")), Act::View));
+                items.push((MenuItem::new(t("השתלט על המסך", "Take control")), Act::Control));
+            }
+        }
+        items.push((MenuItem::new(t("הוצא מהמערכת", "Log off")).danger(), Act::LogOff));
+        let (items, acts): (Vec<_>, Vec<_>) = items.into_iter().unzip();
         let weak2 = weak.clone();
-        let (s1, s2) = (s.clone(), s.clone());
-        // Both outlined: the dialog carries the danger fill, so a row of red buttons does not shout
-        // over the data. Log off keeps the danger color in its label.
         let actions = row()
+            .items_center()
             .gap(px(th::S_4))
-            .flex_wrap()
             .child(
-                compact(kit::button(("disc", i), t("נתק", "Disconnect"), Variant::Standard))
+                kit::button(("disc", i), t("נתק", "Disconnect"), Variant::Subtle)
                     .on_click(move |_, _, cx| Self::kick(weak.clone(), &s1, false, cx)),
             )
-            .child(
-                compact(kit::button(("logoff", i), t("הוצא מהמערכת", "Log off"), Variant::Standard))
-                    .text_color(th::danger())
-                    .on_click(move |_, _, cx| Self::kick(weak2.clone(), &s2, true, cx)),
-            );
-        // Message / shadow: only sessions with a user; shadowing your own session is not possible.
-        let actions = if s.user.is_empty() {
-            actions
-        } else {
-            let id = s.id;
-            let weak3 = cx.weak_entity();
-            let own = Some(id) == own_session(cx);
-            actions
-                .child(compact(kit::button(("msg", i), t("הודעה", "Message"), Variant::Standard)).on_click(move |_, _, cx| {
-                    if let Some(this) = weak3.upgrade() {
+            .child(kit::more(format!("more-{id}").into(), items, move |k, _, cx| match acts[k] {
+                Act::Message => {
+                    if let Some(this) = weak2.upgrade() {
                         let text = this.read(cx).message.read(cx).text().to_string();
                         send_message(Some(id), text, cx);
                     }
-                }))
-                .when(!own, |a| {
-                    a.child(compact(kit::button(("view", i), t("צפה", "View"), Variant::Standard)).on_click(move |_, _, cx| shadow(id, false, cx)))
-                        .child(compact(kit::button(("control", i), t("שלוט", "Control"), Variant::Standard)).on_click(move |_, _, cx| shadow(id, true, cx)))
-                })
-        };
-        // User name in ink, its domain quieter underneath: the name is what you scan for.
-        let user = if s.user.is_empty() {
-            dash()
-        } else {
-            let c = kit::col().w_full().min_w(px(0.)).child(wrap(s.user.clone().into()));
-            c.when(!s.domain.is_empty(), |c| c.child(kit::small(s.domain.clone()))).into_any_element()
-        };
-        let mono = |v: &str| if v.is_empty() { dash() } else { kit::mono(v.to_string()).text_size(px(th::FS_14)).into_any_element() };
+                }
+                Act::View => shadow(id, false, cx),
+                Act::Control => shadow(id, true, cx),
+                Act::LogOff => Self::kick(weak2.clone(), &s2, true, cx),
+            }));
         vec![
-            kit::mono(s.id.to_string()).text_color(th::muted()).into_any_element(),
-            user,
-            if s.client_name.is_empty() { dash() } else { wrap(s.client_name.clone().into()).into_any_element() },
-            mono(&s.client_address),
-            kit::badge(state_label, tone).into_any_element(),
-            if s.win_station.is_empty() { dash() } else { wrap(s.win_station.clone().into()).text_color(th::muted()).into_any_element() },
+            pair(user, s.domain.clone().into()),
+            from,
+            kit::status(state_label, tone).into_any_element(),
+            pair(id.to_string().into(), ltr(&s.win_station).into()),
             actions.into_any_element(),
         ]
     }
+}
+
+#[derive(Clone, Copy)]
+enum Act {
+    Message,
+    View,
+    Control,
+    LogOff,
 }
 
 /// The server's address when controlling another computer.
@@ -204,7 +206,7 @@ fn own_session(cx: &App) -> Option<u32> {
 
 fn send_message(id: Option<u32>, text: String, cx: &mut App) {
     if text.trim().is_empty() {
-        toast(cx, t("כתוב קודם את ההודעה בשדה שמעל הטבלה.", "Type the message in the box above the table first."), ToastKind::Error);
+        toast(cx, t("כתוב קודם את ההודעה בשדה שבראש העמוד.", "Write the message in the box at the top of the page first."), ToastKind::Error);
         return;
     }
     call(cx, Request::SendMessage { id, text }, |r, cx| match r {
@@ -279,74 +281,48 @@ fn visible(s: &SessionInfo) -> bool {
 impl Render for Sessions {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list: Vec<SessionInfo> = self.list.iter().flatten().filter(|s| visible(s)).cloned().collect();
-        let subtitle = kit::small(if self.list.is_some() {
-            match list.len() {
-                1 => t("סשן אחד · מתרענן כל 3 שניות", "1 session · refreshes every 3 seconds"),
-                n => t(format!("{n} סשנים · מתרענן כל 3 שניות"), format!("{n} sessions · refreshes every 3 seconds")),
-            }
-        } else {
-            t("מתרענן כל 3 שניות", "Refreshes every 3 seconds")
-        });
-        let content: AnyElement = if self.list.is_none() && self.error.is_none() {
-            kit::empty(t("טוען…", "Loading…")).into_any_element()
+        let content = if self.list.is_none() && self.error.is_none() {
+            kit::card().child(kit::empty(t("טוען…", "Loading…")))
         } else if list.is_empty() {
-            div()
-                .py(px(th::S_20))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(th::S_4))
-                .child(kit::strong(t("אין משתמשים מחוברים", "Nobody is signed in")))
-                .child(kit::small(t(
-                    "כל כניסה למחשב, מקומית או ב-RDP, תופיע כאן.",
-                    "Every sign-in to this machine, local or over RDP, shows up here.",
-                )))
-                .into_any_element()
+            kit::card().child(kit::empty_state(
+                Icon::People,
+                t("אין משתמשים מחוברים", "Nobody is signed in"),
+                t("כל כניסה למחשב, במקום או ב-RDP, תופיע כאן.", "Every sign-in to this machine, local or over RDP, shows up here."),
+            ))
         } else {
             let rows = list.iter().enumerate().map(|(i, s)| Self::row_cells(s, i, cx)).collect();
             kit::table(
                 vec![
-                    t("מזהה", "ID"),
                     t("משתמש", "User"),
-                    t("מחשב הלקוח", "Client"),
-                    t("כתובת הלקוח", "Client address"),
+                    t("התחבר מ", "Connected from"),
                     t("מצב", "State"),
-                    t("תחנה", "Station"),
+                    t("מזהה", "ID"),
                     SharedString::default(),
                 ],
-                &[0.45, 1.2, 1.0, 1.2, 0.8, 0.9, 2.6],
+                &[1.3, 1.4, 1.0, 1.0, 1.4],
                 rows,
             )
-            .into_any_element()
         };
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(th::S_16))
-            .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת הסשנים נכשלה", "Could not load sessions"), Some(e))))
+        let send = kit::button("msg-all", t("שלח לכולם", "Send to all"), Variant::Standard).on_click(cx.listener(|this, _, _, cx| {
+            let text = this.message.read(cx).text().to_string();
+            send_message(None, text, cx);
+        }));
+        let body = kit::groups()
+            .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת המחוברים נכשלה", "Could not load the sessions"), Some(e))))
             .child(
-                kit::card().child(
-                    row()
-                        .items_center()
-                        .gap(px(th::S_8))
-                        .child(div().flex_1().min_w(px(0.)).child(self.message.clone()))
-                        .child(kit::button("msg-all", t("שלח לכולם", "Send to all"), Variant::Standard).on_click(cx.listener(|this, _, _, cx| {
-                            let text = this.message.read(cx).text().to_string();
-                            send_message(None, text, cx);
-                        }))),
-                ),
+                kit::setting(t("הודעה למחוברים", "Message to users"))
+                    .icon(Icon::Chat)
+                    .sub(t("תופיע להם על המסך", "Appears on their screen"))
+                    .card(row().items_center().gap(px(th::S_8)).child(div().w(px(280.)).child(self.message.clone())).child(send)),
             )
-            .child(kit::card().child(content));
+            .child(kit::group(t("מחוברים עכשיו", "Signed in now")).child(content));
         let port = self.store.read(cx).status.as_ref().map_or(rdpguard_core::DEFAULT_RDP_PORT, |s| s.rdp.port);
         let header = row()
-            .items_center()
-            .gap(px(th::S_12))
-            .child(subtitle)
             .child(kit::button(
                 "test-session",
-                if remote_host(cx).is_some() { t("התחבר ב-RDP", "Connect with RDP") } else { t("פתח סשן בדיקה", "Open a test session") },
+                if remote_host(cx).is_some() { t("התחבר ב-RDP", "Connect with RDP") } else { t("בדיקת חיבור", "Test the connection") },
                 Variant::Standard,
             ).on_click(move |_, _, cx| test_session(port, cx)));
-        kit::page("sessions", t("סשנים פעילים", "Active sessions"), Some(header.into_any_element()), body)
+        kit::page("sessions", t("מחוברים", "Signed in"), Some(header.into_any_element()), body)
     }
 }

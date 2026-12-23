@@ -35,16 +35,32 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
     let mut close = RdpTask::new(now + Duration::minutes(42), Scope::CloseRdp);
     close.is_revert_to_default = true;
     open.next_task = Some(Box::new(close));
-    let c = |a: &str, n: &str, o: bool| Client { address: a.into(), name: n.into(), is_open: o };
+    let en = std::env::var("RDPGUARD_DEMO_LANG").as_deref() == Ok("en");
+    let c = |a: &str, he: &str, name: &str, o: bool| Client { address: a.into(), name: if en { name } else { he }.into(), is_open: o };
     let mut settings = Settings::default();
     settings.telegram.allowed_chat_ids = vec![123456789];
-    if std::env::var("RDPGUARD_DEMO_LANG").as_deref() == Ok("en") {
+    if en {
         settings.language = "en".into();
     }
+    // RDPGUARD_DEMO_STATE=idle|scheduled|lockdown|exposed|noservice starts home in that state (default: an open window).
+    let state = std::env::var("RDPGUARD_DEMO_STATE").unwrap_or_default();
+    let task = match state.as_str() {
+        "idle" | "lockdown" => None,
+        "scheduled" => {
+            open.state = TaskState::InQueue;
+            open.date = now + Duration::minutes(25);
+            Some(open)
+        }
+        "exposed" => {
+            open.action = Scope::RemoteSystems;
+            Some(open)
+        }
+        _ => Some(open),
+    };
     Mutex::new(Fake {
-        task: Some(open),
-        white: vec![c("84.229.10.4", "בית", false), c("31.154.2.77", "משרד", false)],
-        always: vec![c("10.0.0.5", "שרת גיבוי", true)],
+        task,
+        white: vec![c("84.229.10.4", "בית", "Home", false), c("31.154.2.77", "משרד", "Office", false)],
+        always: vec![c("10.0.0.5", "שרת גיבוי", "Backup server", true)],
         settings,
         bans: vec![
             Ban {
@@ -56,7 +72,7 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
             },
             Ban { ip: "185.220.101.3".into(), reason: "manual".into(), banned_at: now - Duration::days(1), until: None, failures: 0 },
         ],
-        lockdown: false,
+        lockdown: state == "lockdown",
         rdp_config: RdpConfig {
             enabled: true,
             port: 3389,
@@ -104,12 +120,14 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
 
 pub fn handle(req: Request) -> Result<Response, String> {
     let mut f = FAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let scope = f.task.as_ref().filter(|t| t.is_window_open(Utc::now())).map_or(f.settings.default_state, |t| t.action);
+    let on = |scopes: &[Scope]| Some(!f.lockdown && (scope == Scope::RemoteSystems || scopes.contains(&scope)));
     let rdp = RdpState {
         is_role_active: Some(!f.lockdown),
-        open_for_all: Some(false),
-        open_for_local: Some(false),
-        open_for_whitelist: Some(!f.lockdown && f.task.as_ref().is_some_and(|t| t.has_pending())),
-        open_for_local_and_whitelist: Some(false),
+        open_for_all: on(&[]),
+        open_for_local: on(&[Scope::LocalComputers, Scope::LocalComputersAndWhiteList]),
+        open_for_whitelist: on(&[Scope::WhiteList, Scope::LocalComputersAndWhiteList]),
+        open_for_local_and_whitelist: on(&[Scope::LocalComputersAndWhiteList]),
         open_for_always_on: Some(!f.lockdown),
         has_whitelist: !f.white.is_empty(),
         has_always_on: !f.always.is_empty(),
@@ -169,7 +187,7 @@ pub fn handle(req: Request) -> Result<Response, String> {
         }
         Request::Diagnostics => Response::Diagnostics(Diagnostics {
             state: rdp,
-            persisted_scope: Some("LocalComputersAndWhiteList".into()),
+            persisted_scope: Some("WhiteList".into()),
             local_range: f.settings.local_network_range.clone(),
             rules: vec![
                 RuleInfo {

@@ -3,8 +3,8 @@
 
 use super::kit::{self, Tone, Variant, row};
 use super::text_input::TextInput;
-use super::{ToastKind, call, errlog, is_rtl, t, theme as th, toast};
-use gpui::{AnyElement, ClipboardItem, Context, Entity, FontWeight, Hsla, ScrollHandle, SharedString, Window, div, prelude::*, px};
+use super::{ToastKind, call, errlog, t, theme as th, toast};
+use gpui::{AnyElement, ClipboardItem, Context, Entity, Hsla, ScrollHandle, SharedString, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 
 const LINES: usize = 300;
@@ -20,8 +20,7 @@ pub struct Logs {
 
 impl Logs {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let placeholder = if is_rtl() { "סינון…" } else { "Filter…" };
-        let filter = cx.new(|cx| TextInput::new(placeholder, cx));
+        let filter = cx.new(|cx| TextInput::localized("חיפוש…", "Search…", cx));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         let mut this = Logs { lines: None, app_errors: false, error: None, filter, scroll: ScrollHandle::new() };
         this.load(cx);
@@ -70,15 +69,10 @@ impl Render for Logs {
         let total = source.as_ref().map_or(0, Vec::len);
         let copy_text = shown.join("\n");
 
-        let header = row()
-            .items_center()
-            .justify_between()
-            .child(div().text_size(px(th::FS_20)).font_weight(FontWeight::SEMIBOLD).child(t("יומנים", "Logs")))
-            .child(
-                row()
+        let actions = row()
                     .gap(px(th::S_8))
                     .child(
-                        kit::button("logs-copy", t("העתקה", "Copy"), Variant::Standard).on_click(move |_, _, cx| {
+                        kit::button("logs-copy", t("העתק", "Copy"), Variant::Standard).on_click(move |_, _, cx| {
                             if copy_text.is_empty() {
                                 toast(cx, t("אין מה להעתיק.", "Nothing to copy."), ToastKind::Info);
                             } else {
@@ -88,18 +82,18 @@ impl Render for Logs {
                         }),
                     )
                     .child(
-                        kit::button("logs-refresh", t("רענון", "Refresh"), Variant::Standard)
+                        kit::button("logs-refresh", t("רענן", "Refresh"), Variant::Standard)
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                    ),
-            );
+                    );
+        let header = kit::page_title(t("יומנים", "Logs"), Some(actions.into_any_element()));
 
         let this = cx.entity().downgrade();
         let toolbar = row()
             .items_center()
             .gap(px(th::S_12))
-            .child(kit::segmented(
+            .child(kit::tabs(
                 "logs-source",
-                vec![t("שירות", "Service"), t("שגיאות אפליקציה", "App errors")],
+                vec![t("שירות", "Service"), t("שגיאות בתוכנה", "Program errors")],
                 self.app_errors as usize,
                 move |i, _, cx| {
                     let _ = this.update(cx, |s, cx| {
@@ -109,13 +103,14 @@ impl Render for Logs {
                     });
                 },
             ))
-            .child(div().w(px(280.)).child(self.filter.clone()))
-            .child(kit::small(t(format!("{} מתוך {}", shown.len(), total), format!("{} of {}", shown.len(), total))));
+            .child(div().flex_1())
+            .child(kit::small(t(format!("{} מתוך {}", shown.len(), total), format!("{} of {}", shown.len(), total))))
+            .child(div().w(px(240.)).child(self.filter.clone()));
 
         let body: AnyElement = if shown.is_empty() {
             let msg = match (&source, &self.error) {
                 (None, None) => t("טוען…", "Loading…"),
-                _ if self.app_errors && total == 0 => t("לא נרשמו שגיאות באפליקציה.", "No app errors recorded."),
+                _ if self.app_errors && total == 0 => t("לא נרשמו שגיאות בתוכנה.", "No program errors recorded."),
                 _ => t("אין רשומות יומן להצגה.", "No log entries to show."),
             };
             kit::empty(msg).into_any_element()
@@ -133,7 +128,8 @@ impl Render for Logs {
 
         div()
             .size_full()
-            .p(px(th::S_24))
+            .px(px(th::S_36))
+            .py(px(th::S_24))
             .flex()
             .flex_col()
             .gap(px(th::S_16))

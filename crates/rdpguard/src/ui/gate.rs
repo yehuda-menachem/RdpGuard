@@ -1,8 +1,8 @@
 //! Shown instead of every page while the background service isn't running: install or start it.
 
-use super::kit::{self, Tone, Variant, col};
+use super::kit::{self, Icon, Tone, Variant};
 use super::{Store, ToastKind, refresh, store, t, theme as th, toast};
-use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui::{Context, Entity, Window, prelude::*, px};
 use rdpguard_core::service::{self, ServiceStatus};
 
 pub struct Gate {
@@ -50,8 +50,8 @@ impl Render for Gate {
             (
                 t("התקנת שירות הרקע", "Install the background service"),
                 t(
-                    "השירות רץ כ-LocalSystem, מבצע את החלונות המתוזמנים גם כשאף אחד לא מחובר, חוסם ניסיונות פריצה ומפעיל את בוט הטלגרם. הקובץ יועתק ל-%ProgramData%\\RdpGuard\\service.",
-                    "The service runs as LocalSystem, runs scheduled windows even when nobody is signed in, blocks brute-force attempts and runs the Telegram bot. The program is copied to %ProgramData%\\RdpGuard\\service.",
+                    "השירות פותח וסוגר את הגישה בזמן גם כשאף אחד לא מחובר למחשב, חוסם ניסיונות פריצה ומפעיל את בוט הטלגרם.",
+                    "The service opens and closes access on time even when nobody is signed in, blocks break-in attempts and runs the Telegram bot.",
                 ),
             )
         };
@@ -60,35 +60,29 @@ impl Render for Gate {
             (false, true) => t("הפעל את השירות", "Start the service"),
             (false, false) => t("התקן והפעל", "Install and start"),
         };
-        div().size_full().flex().items_center().justify_center().child(
-            kit::card()
-                .w(px(480.))
-                .gap(px(th::S_16))
-                .child(col().gap(px(th::S_8)).child(div().text_size(px(th::FS_20)).font_weight(gpui::FontWeight::SEMIBOLD).child(title)).child(kit::para(body)))
-                .when(matches!(status, ServiceStatus::Other(_)), |d| {
-                    d.child(kit::banner(Tone::Warn, t("מצב השירות", "Service state"), Some(format!("{status:?}").into())))
-                })
-                .child(
-                    kit::row()
-                        .items_center()
-                        .gap(px(th::S_8))
-                        .child(
-                            kit::button("gate-go", label, Variant::Primary)
-                                .when(self.busy, |b| b.opacity(0.6))
-                                .on_click(cx.listener(move |this, _, _, cx| this.run(!installed, cx))),
-                        )
-                        .children(self.busy.then(|| kit::busy_dot("gate-busy", th::signal())))
-                        .child(kit::button("gate-remote", t("שלוט במחשב אחר", "Control another computer"), Variant::Standard).on_click(|_, _, cx| {
-                            store(cx).update(cx, |s, cx| {
-                                s.page = super::Page::Remote;
-                                cx.notify();
-                            });
-                        })),
-                )
-                .child(kit::small(t(
-                    "לשליטה בשרת אחר בלבד אין צורך להתקין את השירות כאן.",
-                    "To only control another server, the service is not needed here.",
-                ))),
-        )
+        let actions = kit::row()
+            .items_center()
+            .gap(px(th::S_8))
+            .child(
+                kit::button("gate-go", label, Variant::Primary)
+                    .when(self.busy, kit::disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| this.run(!installed, cx))),
+            )
+            .children(self.busy.then(|| kit::busy_dot("gate-busy", th::signal())));
+        let page = kit::groups()
+            .child(kit::hero(Icon::Shield, if installed { Tone::Warn } else { Tone::Accent }, title, body))
+            .when(matches!(status, ServiceStatus::Other(_)), |d| {
+                d.child(kit::banner(Tone::Warn, t("מצב השירות", "Service state"), Some(format!("{status:?}").into())))
+            })
+            .child(actions)
+            .child(
+                kit::group(t("אפשרות אחרת", "Another option")).child(
+                    kit::setting(t("שליטה במחשב אחר", "Control another computer"))
+                        .icon(Icon::Monitor)
+                        .sub(t("לזה לא צריך להתקין כאן את השירות", "That does not need the service here"))
+                        .link("gate-remote", None, super::Page::Remote),
+                ),
+            );
+        kit::page("gate", t("ברוך הבא", "Welcome"), None, page)
     }
 }

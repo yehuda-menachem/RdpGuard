@@ -1,0 +1,28 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=shared.css><script src=shared.js></script>
+<style>
+.win{font-family:"Segoe UI Variable Text","Segoe UI";background:var(--bg);color:var(--ink)}
+.l{--bg:#eef1f5;--pg:#f7f9fb;--card:#fff;--ln:#e1e5ea;--ink:#1a1c1f;--mut:#5b6169;--ac:#0a5fb4;--onac:#fff;--sel:#dfe5ec;--ok:#0f7a3d;--okw:#dff3e6;--bad:#b3261e}
+.d{--bg:#1d2126;--pg:#252a30;--card:#2d333a;--ln:#39404a;--ink:#f3f5f7;--mut:#aeb6c0;--ac:#6cb8ff;--onac:#06233d;--sel:#323941;--ok:#6fd598;--okw:#23402f;--bad:#ff9a92}
+.body{display:flex;flex:1;padding-top:34px;min-height:0}
+nav{width:216px;padding:8px 8px 12px 12px;display:flex;flex-direction:column;gap:2px}
+nav a{height:36px;display:flex;align-items:center;gap:12px;padding:0 12px;border-radius:5px;position:relative}nav a.on{background:var(--sel)}nav a.on:before{content:"";position:absolute;right:0;top:10px;height:16px;width:3px;border-radius:2px;background:var(--ac)}
+nav a b{margin-right:auto;font-weight:400;color:var(--mut);font-size:12px}nav hr{border:0;height:1px;background:var(--ln);margin:6px 12px}
+nav .who{padding:4px 12px 14px;font-weight:600}nav .who small{display:block;color:var(--mut);font-weight:400;font-size:12px}
+main{flex:1;background:var(--pg);border-radius:0 8px 0 0;border:1px solid var(--ln);border-width:1px 1px 0 0;padding:26px 36px;display:flex;flex-direction:column;border-radius:0 8px 0 0}
+main{border-radius:0 8px 0 0}h1{font-size:28px;font-weight:600;font-family:"Segoe UI Variable Display","Segoe UI";line-height:1.2}
+.hero{display:flex;gap:18px;align-items:center;margin:20px 0 22px}.disc{width:68px;height:68px;border-radius:50%;display:grid;place-items:center;background:var(--okw);color:var(--ok);flex:none}
+.d .disc{background:#17395a;color:var(--ac)}.hero h2{font-size:20px;font-weight:600}.hero p{color:var(--mut)}
+.btn{height:32px;padding:0 16px;border-radius:5px;background:var(--card);border:1px solid var(--ln);display:inline-flex;align-items:center;gap:8px;white-space:nowrap}.btn.p{background:var(--ac);color:var(--onac);border-color:transparent;font-weight:600}
+.grp{font-weight:600;margin:0 0 8px}.c{background:var(--card);border:1px solid var(--ln);border-radius:5px;min-height:60px;display:flex;align-items:center;gap:16px;padding:9px 16px;margin-bottom:4px}.c .ic{color:var(--ink)}.c small{display:block;color:var(--mut);font-size:12px}.c .v{color:var(--mut)}
+.bar{height:4px;border-radius:2px;background:var(--ln);margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;width:87%;background:var(--ac);border-radius:2px}
+</style><body><script>
+const sh=(c,m)=>`<div class="win ${c}">${caps}<div class=body><nav><div class=who>RdpGuard<small>HOME-SERVER</small></div>${nav()}</nav><main><h1>גישה מרחוק</h1>${m}</main></div></div>`;
+const card=(i,t,s,e)=>`<div class=c>${ic(i,20)}<div class=grow>${t}<small>${s}</small></div>${e}</div>`;
+const more=v=>`<span class=v>${v}</span>${ic('back',15)}`;
+const dd=v=>`<button class=btn>${v}${ic('down',14)}</button>`;
+const rest=card('ban','כתובות חסומות','נחסמו אחרי ניסיונות כניסה כושלים או ידנית',more('2'))+card('lock','נעילת חירום','חוסמת את כולם, גם כתובות שמורשות תמיד','<button class=btn style="color:var(--bad)">נעל עכשיו</button>');
+document.body.innerHTML=sh('l',`<div class=hero><div class=disc>${ic('shield',34)}</div><div class=grow><h2>הגישה סגורה</h2><p>רק שרת גיבוי, שמורשה תמיד, יכול להתחבר</p></div></div>
+<div class=grp>פתיחת גישה</div>`+card('users','למי לפתוח','2 כתובות: בית, משרד',dd('רשימה לבנה'))+card('pulse','לכמה זמן','הגישה תיסגר לבד ב-18:45',dd('שעה'))+`<div style="margin:8px 0 22px"><button class="btn p">פתח גישה</button></div><div class=grp>הגנה</div>`+rest)
++sh('d',`<div class=hero><div class=disc>${ic('unlock',32)}</div><div class=grow><h2>הגישה פתוחה לרשימה הלבנה</h2><p>נסגרת ב-18:27, בעוד 41 דקות</p><div class=bar><i></i></div></div><button class="btn p">סגור עכשיו</button></div>
+<div class=grp>מי יכול להתחבר עכשיו</div>`+card('list','רשימה לבנה','בית, משרד',more('2 כתובות'))+card('shield','מורשים תמיד','שרת גיבוי',more('כתובת אחת'))+card('users','מחוברים','OMER מהמחשב הזה, admin מ-LAPTOP',more('2'))+`<div class=grp style="margin-top:18px">הגנה</div>`+rest);
+</script>

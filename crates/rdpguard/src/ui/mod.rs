@@ -1,4 +1,4 @@
-//! Native GPUI desktop UI. Design language after Arke (tokens in `theme`), our own code.
+//! Native GPUI desktop UI. Looks like Windows 11's own Settings app (tokens in `theme`, pieces in `kit`).
 //!
 //! - `Store` (one global entity) holds what every screen shares: service state, the last Status,
 //!   Settings, language, toasts and the open dialog. Screens observe it.
@@ -25,8 +25,10 @@ mod sessions;
 mod settings;
 mod tray;
 
+use kit::Icon;
+
 use gpui::{
-    AnyView, App, Bounds, Context, Entity, FocusHandle, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    AnyView, App, Bounds, Context, Div, Entity, FocusHandle, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use rdpguard_core::ipc::{Request, Response};
@@ -352,6 +354,9 @@ pub fn refresh(cx: &mut App) {
                     return (service, l.alive().then_some(status));
                 }
                 if demo::enabled() {
+                    if std::env::var("RDPGUARD_DEMO_STATE").as_deref() == Ok("noservice") {
+                        return (ServiceStatus::NotInstalled, None);
+                    }
                     return (ServiceStatus::Running, Some(demo::handle(Request::Status).map_err(anyhow::Error::msg)));
                 }
                 let service = rdpguard_core::service::query();
@@ -427,6 +432,8 @@ struct Root {
     dialog_open: bool,
     dialog_seq: u64,
     focus_before_dialog: Option<FocusHandle>,
+    /// Show every message strip, not only the most pressing one.
+    bars_open: bool,
 }
 
 impl Root {
@@ -468,6 +475,7 @@ impl Root {
             dialog_open: false,
             dialog_seq: 0,
             focus_before_dialog: None,
+            bars_open: false,
             store,
         }
     }
@@ -487,22 +495,34 @@ impl Root {
     }
 }
 
-pub fn nav_items() -> [(Page, SharedString); 9] {
+/// The sidebar: who gets in, the server itself, the program. Page titles repeat these names.
+pub fn nav_groups() -> [Vec<(Page, Icon, SharedString)>; 3] {
     [
-        (Page::Home, t("ראשי", "Home")),
-        (Page::Lists, t("רשימות", "Lists")),
-        (Page::Sessions, t("סשנים", "Sessions")),
-        (Page::Rdp, t("שרת RDP", "RDP server")),
-        (Page::Bans, t("חסימות", "Bans")),
-        (Page::Settings, t("הגדרות", "Settings")),
-        (Page::Diagnostics, t("דיאגנוסטיקה", "Diagnostics")),
-        (Page::Logs, t("יומנים", "Logs")),
-        (Page::Remote, t("מחשב מרוחק", "Remote computer")),
+        vec![
+            (Page::Home, Icon::Home, t("ראשי", "Home")),
+            (Page::Lists, Icon::List, t("כתובות מורשות", "Allowed addresses")),
+            (Page::Bans, Icon::Block, t("חסימות", "Bans")),
+            (Page::Sessions, Icon::People, t("מחוברים", "Signed in")),
+        ],
+        vec![(Page::Rdp, Icon::Server, t("שרת RDP", "RDP server")), (Page::Remote, Icon::Monitor, t("מחשב מרוחק", "Remote computer"))],
+        vec![
+            (Page::Settings, Icon::Sliders, t("הגדרות", "Settings")),
+            (Page::Diagnostics, Icon::Pulse, t("בדיקת תקינות", "Health check")),
+            (Page::Logs, Icon::Page, t("יומנים", "Logs")),
+        ],
     ]
+}
+
+/// This computer's name, as the sidebar shows it.
+pub fn computer_name() -> String {
+    if demo::enabled() { "HOME-SERVER".into() } else { std::env::var("COMPUTERNAME").unwrap_or_default() }
 }
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(h) = tray::hwnd(window) {
+            theme::match_title_bar(h);
+        }
         // Focus on nothing, or on a control that is gone (a removed row, the other page): rest on the root.
         // Checked first: it reads the last frame, where a just-focused dialog button is not drawn yet.
         if !self.focus.contains_focused(window, cx) {
@@ -516,6 +536,7 @@ impl Render for Root {
                 self.focus_before_dialog = window.focused(cx);
             }
             if open {
+                kit::close_menu();
                 window.focus(&self.dlg_cancel, cx);
             } else if let Some(h) = self.focus_before_dialog.take() {
                 window.focus(&h, cx);
@@ -534,23 +555,19 @@ impl Render for Root {
                     format!("The server runs version {}, this program is {}. Update them to the same version.", l.version, rdpguard_core::VERSION),
                 )
             });
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Accent,
                     t(format!("שולטים עכשיו במחשב \u{202A}{}\u{202C}", l.computer), format!("You are controlling {}", l.computer)),
                     version,
                 )
-                .items_center()
-                .child(div().flex_none().child(kit::button("link-end", t("חזור למחשב הזה", "Back to this computer"), kit::Variant::Standard).on_click(|_, _, cx| switch_link(None, cx)))),
-            )
+                .child(kit::button("link-end", t("חזור למחשב הזה", "Back to this computer"), kit::Variant::Standard).on_click(|_, _, cx| switch_link(None, cx)))
         });
         let bans = s.status.as_ref().map(|st| st.active_bans).unwrap_or(0);
         let toasts = kit::toasts(s);
         let dialog = kit::dialog(s, &self.dlg_ok, &self.dlg_cancel);
         let body: AnyView = if running || page == Page::Remote { self.page_view(page) } else { self.gate.clone().into() };
         let legacy_bar = (!s.legacy.is_empty()).then(|| {
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Bad,
                     t(
                         format!("שירות ישן מותקן: {}", s.legacy.join(", ")),
@@ -561,13 +578,11 @@ impl Render for Root {
                         "The RdpWatcher service rewrites the same RDP firewall rules and overrides RdpGuard. Removing it is recommended.",
                     )),
                 )
-                .child(div().flex_none().child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx)))),
-            )
+                .child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Standard).on_click(|_, _, cx| remove_legacy(cx)))
         });
         let pending_bar = s.status.as_ref().and_then(|st| st.rdp_pending_until).filter(|_| running).map(|until| {
             let at = until.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Warn,
                     t("שינוי בהגדרות ה-RDP ממתין לאישור", "An RDP settings change is waiting for confirmation"),
                     Some(t(
@@ -575,7 +590,7 @@ impl Render for Root {
                         format!("Unless you confirm by {at}, the previous settings come back on their own. Confirm only after checking you can connect."),
                     )),
                 )
-                .child(div().flex_none().child(kit::button("rdp-confirm", t("אשר את השינוי", "Confirm the change"), kit::Variant::Primary).on_click(|_, _, cx| {
+                .child(kit::button("rdp-confirm", t("אשר את השינוי", "Confirm the change"), kit::Variant::Standard).on_click(|_, _, cx| {
                     call(cx, Request::ConfirmRdpConfig, |r, cx| {
                         match r {
                             Ok(_) => toast(cx, t("ההגדרות נשמרו.", "Settings kept."), ToastKind::Ok),
@@ -583,13 +598,11 @@ impl Render for Root {
                         }
                         refresh(cx);
                     });
-                }))),
-            )
+                }))
         });
         let update_bar = (running && s.service_outdated).then(|| {
             let label = if s.updating { t("מעדכן…", "Updating…") } else { t("עדכן את השירות", "Update the service") };
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Warn,
                     t("השירות רץ בגרסה אחרת", "The service runs a different build"),
                     Some(t(
@@ -603,14 +616,42 @@ impl Render for Root {
                         .items_center()
                         .gap(px(theme::S_8))
                         .children(s.updating.then(|| kit::busy_dot("svc-update-busy", theme::signal())))
-                        .child(kit::button("svc-update", label, kit::Variant::Primary).on_click(|_, _, cx| update_service(cx))),
-                ),
+                        .child(kit::button("svc-update", label, kit::Variant::Standard).on_click(|_, _, cx| update_service(cx))),
+                )
+        });
+        // Most pressing first: the confirmation runs out in minutes, the others can wait folded.
+        let mut bars: Vec<Div> = [pending_bar, legacy_bar, update_bar].into_iter().flatten().collect();
+        let hidden = bars.len().saturating_sub(1);
+        if !self.bars_open {
+            bars.truncate(1);
+        }
+        let fold = (hidden > 0).then(|| {
+            let label = match (self.bars_open, hidden) {
+                (true, _) => t("הצג פחות", "Show less"),
+                (false, 1) => t("עוד הודעה אחת", "1 more message"),
+                (false, n) => t(format!("עוד {n} הודעות"), format!("{n} more messages")),
+            };
+            kit::row().child(kit::button("bars-fold", label, kit::Variant::Subtle).on_click(cx.listener(|this, _, _, cx| {
+                this.bars_open = !this.bars_open;
+                cx.notify();
+            })))
+        });
+        let strips: Vec<Div> = link_bar.into_iter().chain(bars).chain(fold).collect();
+        let strips = (!strips.is_empty()).then(|| {
+            div().px(px(theme::S_36)).pt(px(theme::S_16)).child(
+                div().w_full().max_w(px(theme::PAGE_W)).mx_auto().flex().flex_col().gap(px(theme::S_4)).children(strips),
             )
         });
         div()
             .track_focus(&self.focus)
-            .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
+            .on_action(|_: &kit::FocusNext, window, cx| {
+                kit::close_menu();
+                window.focus_next(cx)
+            })
+            .on_action(|_: &kit::FocusPrev, window, cx| {
+                kit::close_menu();
+                window.focus_prev(cx)
+            })
             .size_full()
             .relative()
             .bg(theme::frame())
@@ -623,21 +664,19 @@ impl Render for Root {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.))
                             .h_full()
-                            .m(px(theme::S_8))
-                            .when(is_rtl(), |d| d.ml(px(theme::S_8)).mr(px(0.)))
-                            .when(!is_rtl(), |d| d.mr(px(theme::S_8)).ml(px(0.)))
-                            .rounded(px(theme::R_12))
+                            // The page fills to the window's edges; one rounded corner where it meets the
+                            // title bar and the sidebar.
+                            .when(is_rtl(), |d| d.rounded_tr(px(theme::R_POP)).border_r_1())
+                            .when(!is_rtl(), |d| d.rounded_tl(px(theme::R_POP)).border_l_1())
                             .bg(theme::ground())
-                            .border_1()
+                            .border_t_1()
                             .border_color(theme::line())
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .children(link_bar)
-                            .children(legacy_bar)
-                            .children(update_bar)
-                            .children(pending_bar)
+                            .children(strips)
                             // A new page (or the gate) eases in, so the switch reads as a switch.
                             .child(kit::enter(
                                 SharedString::from(format!("page-{page:?}-{running}")),
@@ -696,11 +735,7 @@ pub fn run() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
                     titlebar: Some(TitlebarOptions { title: Some("RdpGuard".into()), ..Default::default() }),
-                    window_background: if theme::mica_supported() {
-                        WindowBackgroundAppearance::MicaBackdrop
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 },
                 |window, cx| {

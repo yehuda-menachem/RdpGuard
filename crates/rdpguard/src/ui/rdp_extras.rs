@@ -2,9 +2,10 @@
 //! start program, logon hardening (lockout policy, Remote Desktop Users), transport options, and
 //! the service / licensing tools. Toggles apply at once; typed values save with their card's button.
 
-use super::kit::{self, Tone, Variant, row};
+use super::kit::{self, Icon, Setting, Tone, Variant, row};
+use super::rdp::locked as locked_by_policy;
 use super::text_input::TextInput;
-use super::{Page, Store, ToastKind, call, confirm, is_rtl, store, t, theme as th, toast};
+use super::{Page, Store, ToastKind, call, confirm, store, t, theme as th, toast};
 use gpui::{App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::accounts::LockoutPolicy;
 use rdpguard_core::ipc::{Request, Response};
@@ -36,10 +37,10 @@ pub struct RdpExtrasPanel {
     was_visible: bool,
 }
 
-fn input(placeholder: &str, ltr: bool, cx: &mut Context<RdpExtrasPanel>) -> Entity<TextInput> {
+fn input(he: &str, en: &str, cx: &mut Context<RdpExtrasPanel>) -> Entity<TextInput> {
     let i = cx.new(|cx| {
-        let mut i = TextInput::new(placeholder, cx);
-        i.set_ltr(ltr);
+        let mut i = TextInput::localized(he, en, cx);
+        i.set_ltr(true);
         i
     });
     cx.observe(&i, |_, _, cx| cx.notify()).detach();
@@ -64,18 +65,18 @@ impl RdpExtrasPanel {
             this.was_visible = visible;
         })
         .detach();
-        let none = if is_rtl() { "ללא הגבלה" } else { "No limit" };
+        let mut num = |he: &str, en: &str| input(he, en, cx);
         let inputs = Inputs {
-            idle: input(none, true, cx),
-            disconnected: input(none, true, cx),
-            session: input(none, true, cx),
-            max_conn: input(none, true, cx),
-            keep_alive: input(if is_rtl() { "כבוי" } else { "Off" }, true, cx),
-            program: input(r"C:\Program Files\App\app.exe", true, cx),
-            lk_threshold: input("0", true, cx),
-            lk_duration: input("15", true, cx),
-            lk_window: input("15", true, cx),
-            user: input(if is_rtl() { "שם משתמש או DOMAIN\\name" } else { "user name or DOMAIN\\name" }, true, cx),
+            idle: num("בלי הגבלה", "No limit"),
+            disconnected: num("בלי הגבלה", "No limit"),
+            session: num("בלי הגבלה", "No limit"),
+            max_conn: num("בלי הגבלה", "No limit"),
+            keep_alive: num("כבוי", "Off"),
+            program: num(r"C:\Program Files\App\app.exe", r"C:\Program Files\App\app.exe"),
+            lk_threshold: num("0", "0"),
+            lk_duration: num("15", "15"),
+            lk_window: num("15", "15"),
+            user: num("שם משתמש", "User name"),
         };
         RdpExtrasPanel {
             store,
@@ -170,44 +171,18 @@ fn apply(this: WeakEntity<RdpExtrasPanel>, new: RdpExtras, cx: &mut App) {
     });
 }
 
-fn hint(text: SharedString) -> Div {
-    let d = div().w_full().text_size(px(th::FS_12)).text_color(th::subtle()).child(text);
-    if is_rtl() { d.text_right() } else { d }
-}
-
-fn locked_badge() -> Div {
-    row().child(kit::badge(t("נקבע במדיניות קבוצתית", "Set by Group Policy"), Tone::Neutral))
-}
-
-/// A switch row, or the label with a Group Policy badge when the field is locked.
-fn switch(
-    id: &'static str,
-    label: SharedString,
-    on: bool,
-    locked: bool,
-    flip: impl Fn(&mut App) + 'static,
-) -> Div {
-    if locked {
-        row().items_center().justify_between().gap(px(th::S_12)).child(kit::para(label)).child(locked_badge())
-    } else {
-        kit::toggle_row(id, label, on, move |_, _, cx| flip(cx))
-    }
-}
-
-/// A labelled number box with a unit after it.
-fn num_field(label: SharedString, input: &Entity<TextInput>, unit: SharedString) -> Div {
-    kit::field(
-        label,
-        row()
-            .items_center()
-            .gap(px(th::S_8))
-            .child(div().w(px(110.)).child(input.clone()))
-            .child(div().text_size(px(th::FS_12)).text_color(th::subtle()).child(unit)),
-    )
+/// A switch, or the Group Policy mark when the field is locked.
+fn switch(row: Setting, id: &'static str, on: bool, locked: bool, flip: impl Fn(&mut App) + 'static) -> Div {
+    if locked { row.end(locked_by_policy()) } else { row.end(kit::toggle(id, on).on_click(move |_, _, cx| flip(cx))) }
 }
 
 fn minutes() -> SharedString {
     t("דקות", "minutes")
+}
+
+/// The button that saves a stack's typed values, under it.
+fn save_row(button: impl IntoElement) -> Div {
+    row().pt(px(th::S_8)).child(button)
 }
 
 impl Render for RdpExtrasPanel {
@@ -223,10 +198,10 @@ impl Render for RdpExtrasPanel {
 
         // A switch that flips one field of `e` and applies it.
         macro_rules! flip {
-            ($id:literal, $label:expr, $field:ident, $lock:literal) => {{
+            ($id:literal, $row:expr, $field:ident, $lock:literal) => {{
                 let w = weak.clone();
                 let e2 = e.clone();
-                switch($id, $label, e.$field, locked($lock), move |cx| {
+                switch($row, $id, e.$field, locked($lock), move |cx| {
                     let mut n = e2.clone();
                     n.$field = !n.$field;
                     apply(w.clone(), n, cx)
@@ -237,7 +212,7 @@ impl Render for RdpExtrasPanel {
         // ---- sessions
         let w = weak.clone();
         let e2 = e.clone();
-        let save_limits = kit::button("rdpx-save-limits", t("שמור הגבלות", "Save limits"), Variant::Primary).on_click(move |_, _, cx| {
+        let save_limits = kit::button("rdpx-save-limits", t("שמור הגבלות", "Save limits"), Variant::Standard).on_click(move |_, _, cx| {
             let Some(this) = w.upgrade() else { return };
             let (idle, disc, sess, maxc) = {
                 let s = this.read(cx);
@@ -256,53 +231,57 @@ impl Render for RdpExtrasPanel {
             let n = RdpExtras { idle_limit_min: idle, disconnected_limit_min: disc, session_limit_min: sess, max_connections: maxc, ..e2.clone() };
             apply(w.clone(), n, cx);
         });
-        let limits_locked = ["idle_limit", "disconnected_limit", "session_limit", "max_connections"].iter().any(|f| locked(f));
+        // A locked limit that is not being changed does not stop the others from being saved.
+        let limits_locked = ["idle_limit", "disconnected_limit", "session_limit", "max_connections"].iter().all(|f| locked(f));
         let w = weak.clone();
         let e2 = e.clone();
         let shadow = if locked("shadow") {
-            locked_badge()
+            locked_by_policy()
         } else {
-            row().child(kit::segmented(
+            kit::combo(
                 "rdpx-shadow",
-                vec![
+                kit::choices([
                     t("כבוי", "Off"),
-                    t("שליטה באישור", "Control, ask"),
-                    t("שליטה בלי אישור", "Control, no ask"),
-                    t("צפייה באישור", "View, ask"),
-                    t("צפייה בלי אישור", "View, no ask"),
-                ],
+                    t("שליטה, באישור המשתמש", "Control, with consent"),
+                    t("שליטה, בלי לשאול", "Control, without asking"),
+                    t("צפייה, באישור המשתמש", "View, with consent"),
+                    t("צפייה, בלי לשאול", "View, without asking"),
+                ]),
                 ShadowMode::ALL.iter().position(|m| *m == e.shadow).unwrap_or(1),
                 move |i, _, cx| apply(w.clone(), RdpExtras { shadow: ShadowMode::ALL[i], ..e2.clone() }, cx),
-            ))
-        };
-        let sessions = kit::section(t("סשנים", "Sessions"))
-            .child(
-                row()
-                    .gap(px(th::S_16))
-                    .flex_wrap()
-                    .child(num_field(t("ניתוק אחרי חוסר פעילות", "Disconnect when idle for"), &self.inputs.idle, minutes()))
-                    .child(num_field(t("סיום סשן מנותק אחרי", "End a disconnected session after"), &self.inputs.disconnected, minutes()))
-                    .child(num_field(t("משך סשן מרבי", "Maximum session length"), &self.inputs.session, minutes()))
-                    .child(num_field(t("מספר חיבורים מרבי", "Maximum connections"), &self.inputs.max_conn, t("חיבורים", "connections"))),
             )
-            .child(if limits_locked {
-                hint(t("חלק מההגבלות נקבעו במדיניות קבוצתית ולא יישמרו מכאן.", "Some limits are set by Group Policy and are not saved from here."))
-            } else {
-                row().child(save_limits)
-            })
-            .child(flip!("rdpx-end", t("בהגעה להגבלה: לסיים את הסשן במקום לנתק", "At a limit: end the session instead of disconnecting"), end_on_limit, "end_on_limit"))
-            .child(flip!("rdpx-single", t("סשן אחד לכל משתמש", "One session per user"), single_session_per_user, "single_session"))
-            .child(kit::field(t("צפייה והשתלטות על סשן (Shadow)", "Session shadowing"), shadow))
-            .child(hint(t(
-                "שדה ריק = ללא הגבלה. \"באישור\" מציג למשתמש בקשה לפני שמנהל צופה או שולט בסשן שלו.",
-                "Empty = no limit. \"Ask\" shows the user a prompt before an admin views or controls their session.",
-            )));
+        };
+        let limit = |row: Setting, i: &Entity<TextInput>, unit: SharedString, lock: &str| {
+            if locked(lock) { row.end(locked_by_policy()) } else { row.end(kit::number(i.clone(), unit)) }
+        };
+        let i = &self.inputs;
+        let limits = kit::group(t("הגבלות זמן", "Time limits"))
+            .child(kit::stack(vec![
+                limit(kit::setting(t("ניתוק אחרי חוסר פעילות", "Disconnect when idle for")), &i.idle, minutes(), "idle_limit"),
+                limit(kit::setting(t("סגירת סשן שהתנתק, אחרי", "Close a disconnected session after")), &i.disconnected, minutes(), "disconnected_limit"),
+                limit(kit::setting(t("אורך סשן מרבי", "Longest session")), &i.session, minutes(), "session_limit"),
+                limit(kit::setting(t("מספר חיבורים מרבי", "Most connections at once")), &i.max_conn, t("חיבורים", "users"), "max_connections"),
+            ]))
+            .when(!limits_locked, |d| d.child(save_row(save_limits)));
+        let sessions = kit::group(t("סשנים", "Sessions")).child(kit::stack(vec![
+            flip!(
+                "rdpx-end",
+                kit::setting(t("לסגור סשן שהגיע להגבלה", "Close a session that reaches a limit"))
+                    .sub(t("כבוי: הסשן רק מתנתק, והתוכניות נשארות פתוחות", "Off: it only disconnects, and its programs stay open")),
+                end_on_limit,
+                "end_on_limit"
+            ),
+            flip!("rdpx-single", kit::setting(t("סשן אחד לכל משתמש", "One session per user")), single_session_per_user, "single_session"),
+            kit::setting(t("צפייה והשתלטות של מנהל", "Admin viewing and control"))
+                .sub(t("מה מותר למנהל לעשות בסשן של משתמש אחר (Shadow)", "What an admin may do in another user's session (shadowing)"))
+                .end(shadow),
+        ]));
 
         // ---- redirection + start program
         let w = weak.clone();
         let e2 = e.clone();
         let program_locked = locked("initial_program");
-        let save_program = kit::button("rdpx-program", t("שמור תוכנה", "Save program"), Variant::Standard).on_click(move |_, _, cx| {
+        let save_program = kit::button("rdpx-program", t("שמור", "Save"), Variant::Standard).on_click(move |_, _, cx| {
             let Some(this) = w.upgrade() else { return };
             let p = { let s = this.read(cx); s.text(&s.inputs.program, cx) };
             let p = p.trim().to_string();
@@ -324,28 +303,27 @@ impl Render for RdpExtrasPanel {
                 move |_, cx| apply(w.clone(), n.clone(), cx),
             );
         });
-        let redirection = kit::section(t("הפניית התקנים", "Device redirection"))
-            .child(hint(t("מה מותר להעביר מהמחשב המתחבר אל הסשן.", "What the connecting computer may bring into the session.")))
-            .child(flip!("rdpx-clip", t("לוח העתקה", "Clipboard"), clipboard, "clipboard"))
-            .child(flip!("rdpx-drives", t("כוננים", "Drives"), drives, "drives"))
-            .child(flip!("rdpx-printers", t("מדפסות", "Printers"), printers, "printers"))
-            .child(flip!("rdpx-audio", t("השמעת שמע", "Audio playback"), audio, "audio"))
-            .child(flip!("rdpx-mic", t("מיקרופון", "Microphone"), audio_capture, "audio_capture"))
-            .child(flip!("rdpx-com", t("יציאות COM", "COM ports"), com_ports, "com_ports"))
-            .child(flip!("rdpx-pnp", t("התקני Plug and Play ו-USB נתמכים", "Plug and Play and supported USB devices"), pnp, "pnp"))
-            .child(kit::field(
-                t("תוכנה שנפתחת במקום שולחן העבודה", "Program that opens instead of the desktop"),
-                if program_locked {
-                    locked_badge()
-                } else {
-                    row().items_center().gap(px(th::S_8)).child(div().w(px(360.)).child(self.inputs.program.clone())).child(save_program)
-                },
-            ))
-            .child(hint(t("שדה ריק = שולחן עבודה רגיל.", "Empty = the normal desktop.")));
+        let redirection = kit::group(t("מה עובר בין המחשבים", "Shared between the computers"))
+            .child(kit::stack(vec![
+                flip!("rdpx-clip", kit::setting(t("לוח העתקה", "Clipboard")), clipboard, "clipboard"),
+                flip!("rdpx-drives", kit::setting(t("כוננים", "Drives")), drives, "drives"),
+                flip!("rdpx-printers", kit::setting(t("מדפסות", "Printers")), printers, "printers"),
+                flip!("rdpx-audio", kit::setting(t("שמע", "Sound")), audio, "audio"),
+                flip!("rdpx-mic", kit::setting(t("מיקרופון", "Microphone")), audio_capture, "audio_capture"),
+                flip!("rdpx-com", kit::setting(t("יציאות COM", "COM ports")), com_ports, "com_ports"),
+                flip!("rdpx-pnp", kit::setting(t("התקני USB ו-Plug and Play", "USB and Plug and Play devices")), pnp, "pnp"),
+            ]));
+        let program = kit::group(t("תוכנה במקום שולחן העבודה", "Program instead of the desktop")).child(
+            kit::setting(t("קובץ התוכנה", "Program file")).icon(Icon::Page).sub(t("ריק: שולחן עבודה רגיל", "Empty: the normal desktop")).card(if program_locked {
+                locked_by_policy()
+            } else {
+                row().items_center().gap(px(th::S_8)).child(div().w(px(260.)).child(self.inputs.program.clone())).child(save_program)
+            }),
+        );
 
         // ---- hardening: lockout + RD users
         let w = weak.clone();
-        let save_lockout = kit::button("rdpx-lockout", t("שמור מדיניות נעילה", "Save lockout policy"), Variant::Standard).on_click(move |_, _, cx| {
+        let save_lockout = kit::button("rdpx-lockout", t("שמור נעילה", "Save lockout"), Variant::Standard).on_click(move |_, _, cx| {
             let Some(this) = w.upgrade() else { return };
             let (a, b, c) = {
                 let s = this.read(cx);
@@ -379,13 +357,8 @@ impl Render for RdpExtrasPanel {
             .map(|(i, u)| {
                 let w = weak.clone();
                 let name = u.clone();
-                row()
-                    .items_center()
-                    .justify_between()
-                    .py(px(4.))
-                    .when(i > 0, |d| d.border_t_1().border_color(th::line()))
-                    .child(kit::mono(u))
-                    .child(kit::button(("rdpx-user-rm", i), t("הסר", "Remove"), Variant::Subtle).on_click(move |_, _, cx| {
+                kit::setting(kit::ltr(u).into())
+                    .end(kit::button(("rdpx-user-rm", i), t("הסר", "Remove"), Variant::Subtle).on_click(move |_, _, cx| {
                         let w = w.clone();
                         let name = name.clone();
                         confirm(
@@ -411,33 +384,31 @@ impl Render for RdpExtrasPanel {
             }
             change_user(w.clone(), Request::AddRdpUser { name: name.trim().to_string() }, cx);
         });
-        let hardening = kit::section(t("הקשחת כניסה", "Logon hardening"))
-            .child(flip!("rdpx-hide-user", t("לא להציג את שם המשתמש האחרון במסך הכניסה", "Do not show the last user name on the sign-in screen"), hide_last_user, "hide_last_user"))
-            .child(kit::field(
-                t("נעילת חשבון אחרי ניסיונות כושלים", "Account lockout after failed sign-ins"),
-                row()
-                    .gap(px(th::S_16))
-                    .flex_wrap()
-                    .child(num_field(t("ניסיונות", "Attempts"), &self.inputs.lk_threshold, t("(0 = כבוי)", "(0 = off)")))
-                    .child(num_field(t("משך נעילה", "Lock for"), &self.inputs.lk_duration, t("דקות (0 = עד שחרור ידני)", "min (0 = until unlocked)")))
-                    .child(num_field(t("איפוס המונה אחרי", "Reset the count after"), &self.inputs.lk_window, minutes())),
-            ))
-            .child(row().child(save_lockout))
-            .child(hint(t(
-                "חל על חשבונות מקומיים. משלים את חסימת הכתובות: כאן ננעל החשבון שמנסים לנחש, גם כשהניסיונות מגיעים מהרבה כתובות. בגרסאות חדשות של Windows גם חשבון Administrator המובנה ננעל, אז כדאי שיהיה עוד חשבון מנהל.",
-                "Applies to local accounts. Complements address blocking: here the guessed account locks, even when attempts come from many addresses. On newer Windows the built-in Administrator locks too, so keep a second admin account.",
-            )))
-            .child(kit::field(
-                t("משתמשים מורשים ל-RDP (Remote Desktop Users)", "Users allowed to use RDP (Remote Desktop Users)"),
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(users_rows)
-                    .when(self.users.as_ref().is_some_and(|u| u.is_empty()), |d| {
-                        d.child(hint(t("הקבוצה ריקה: רק מנהלי מערכת יכולים להתחבר.", "The group is empty: only administrators can connect.")))
-                    }),
-            ))
-            .child(row().items_center().gap(px(th::S_8)).child(div().w(px(260.)).child(self.inputs.user.clone())).child(add_user));
+        let mut users_rows = users_rows;
+        users_rows.push(
+            kit::setting(t("הוספת משתמש", "Add a user"))
+                .sub(t("שם מקומי, או DOMAIN\\name", "A local name, or DOMAIN\\name"))
+                .end(row().items_center().gap(px(th::S_8)).child(div().w(px(200.)).child(self.inputs.user.clone())).child(add_user)),
+        );
+        let users = kit::group(t("מי מורשה להשתמש ב-RDP", "Who may use RDP"))
+            .child(kit::stack(users_rows))
+            .child(kit::note(if self.users.as_ref().is_some_and(|u| u.is_empty()) {
+                t("כרגע רק מנהלי מערכת יכולים להתחבר.", "Right now only administrators can connect.")
+            } else {
+                t("קבוצת Remote Desktop Users. מנהלי מערכת מורשים תמיד.", "The Remote Desktop Users group. Administrators are always allowed.")
+            }));
+        let i = &self.inputs;
+        let lockout = kit::group(t("נעילת חשבון אחרי סיסמאות שגויות", "Lock an account after wrong passwords"))
+            .child(kit::stack(vec![
+                kit::setting(t("ניסיונות עד נעילה", "Attempts before locking")).sub(t("0 מכבה את הנעילה", "0 turns locking off")).end(kit::number(i.lk_threshold.clone(), t("ניסיונות", "attempts"))),
+                kit::setting(t("אורך הנעילה", "Lock for")).sub(t("0: עד שמנהל משחרר", "0: until an admin unlocks it")).end(kit::number(i.lk_duration.clone(), minutes())),
+                kit::setting(t("איפוס המונה אחרי", "Reset the count after")).end(kit::number(i.lk_window.clone(), minutes())),
+            ]))
+            .child(save_row(save_lockout))
+            .child(kit::note(t(
+                "לחשבונות מקומיים. עוצר ניחוש סיסמאות גם כשהוא מגיע מהרבה כתובות. בגרסאות חדשות של Windows גם Administrator ננעל, לכן כדאי שיהיה עוד חשבון מנהל.",
+                "For local accounts. Stops password guessing even when it comes from many addresses. On newer Windows the built-in Administrator locks too, so keep a second admin account.",
+            )));
 
         // ---- performance + service
         let w = weak.clone();
@@ -451,7 +422,7 @@ impl Render for RdpExtrasPanel {
             };
             apply(w.clone(), RdpExtras { keep_alive_min, ..e2.clone() }, cx);
         });
-        let restart = kit::danger_outline("rdpx-restart", t("הפעל מחדש את שירותי RDP", "Restart Remote Desktop Services")).on_click(|_, _, cx| {
+        let restart = kit::button("rdpx-restart", t("הפעל מחדש", "Restart"), Variant::DangerQuiet).on_click(|_, _, cx| {
             confirm(
                 cx,
                 t("להפעיל מחדש את שירותי Remote Desktop?", "Restart Remote Desktop Services?"),
@@ -470,7 +441,7 @@ impl Render for RdpExtrasPanel {
             );
         });
         let w = weak.clone();
-        let check_licensing = kit::button("rdpx-lic", t("בדוק רישוי", "Check licensing"), Variant::Standard)
+        let check_licensing = kit::button("rdpx-lic", t("בדוק", "Check"), Variant::Standard)
             .when(!self.licensing_busy, |b| {
                 b.on_click(move |_, _, cx| {
                     let _ = w.update(cx, |s, cx| {
@@ -492,44 +463,35 @@ impl Render for RdpExtrasPanel {
                 })
             });
         let licensing = self.licensing.as_ref().map(licensing_view);
-        let performance = kit::section(t("ביצועים ושירות", "Performance and service"))
-            .child(flip!("rdpx-udp", t("חיבור UDP (תמונה חלקה יותר ברשת איטית)", "UDP transport (smoother over slow networks)"), udp, "udp"))
-            .child(flip!("rdpx-avc", t("קידוד AVC444 עם האצת חומרה", "AVC444 encoding with hardware acceleration"), avc444, "avc444"))
-            .child(if locked("keep_alive") {
-                kit::field(t("שמירת חיבור (Keep-alive)", "Keep-alive"), locked_badge())
-            } else {
-                kit::field(
-                    t("שמירת חיבור (Keep-alive) כל", "Keep-alive every"),
-                    row()
-                        .items_center()
-                        .gap(px(th::S_8))
-                        .child(div().w(px(110.)).child(self.inputs.keep_alive.clone()))
-                        .child(div().text_size(px(th::FS_12)).text_color(th::subtle()).child(minutes()))
-                        .child(save_keep),
-                )
-            })
-            .child(hint(t(
-                "שמירת חיבור מזהה חיבורים שנפלו ומשחררת אותם. שדה ריק = לא מוגדר.",
-                "Keep-alive detects dropped connections and frees them. Empty = not configured.",
-            )))
+        let performance = kit::group(t("ביצועים", "Performance")).child(kit::stack(vec![
+            flip!("rdpx-udp", kit::setting(t("חיבור UDP", "UDP transport")).sub(t("תמונה חלקה יותר ברשת איטית", "Smoother picture over a slow network")), udp, "udp"),
+            flip!("rdpx-avc", kit::setting(t("קידוד AVC444", "AVC444 encoding")).sub(t("צבע חד יותר, בעזרת כרטיס המסך", "Sharper color, using the graphics card")), avc444, "avc444"),
+            kit::setting(t("בדיקת חיבור חי (Keep-alive)", "Keep-alive check"))
+                .sub(t("משחרר חיבורים שנפלו. ריק: כבוי", "Frees connections that dropped. Empty: off"))
+                .end(if locked("keep_alive") { locked_by_policy() } else { row().items_center().gap(px(th::S_8)).child(kit::number(self.inputs.keep_alive.clone(), minutes())).child(save_keep) }),
+        ]));
+        let sign_in = kit::group(t("מסך הכניסה", "Sign-in screen")).child(kit::stack(vec![flip!(
+            "rdpx-hide-user",
+            kit::setting(t("להסתיר את שם המשתמש האחרון", "Hide the last user name")).sub(t("מי שמגיע למסך הכניסה לא רואה מי התחבר", "Whoever reaches the sign-in screen cannot see who used it")),
+            hide_last_user,
+            "hide_last_user"
+        )]));
+        let service = kit::group(t("תחזוקה", "Maintenance"))
             .child(
-                row()
-                    .gap(px(th::S_8))
-                    .items_center()
-                    .child(restart)
-                    .child(check_licensing)
-                    .children(self.licensing_busy.then(|| kit::busy_dot("rdpx-lic-busy", th::signal()))),
+                kit::setting(t("שירותי Remote Desktop", "Remote Desktop Services"))
+                    .icon(Icon::Server)
+                    .sub(t("הפעלה מחדש מנתקת את כל המחוברים", "Restarting drops every open connection"))
+                    .card(restart),
+            )
+            .child(
+                kit::setting(t("רישוי", "Licensing"))
+                    .icon(Icon::Tag)
+                    .sub(t("תפקיד השרת וסוג הרישיונות", "The server's role and license type"))
+                    .card(row().items_center().gap(px(th::S_8)).children(self.licensing_busy.then(|| kit::busy_dot("rdpx-lic-busy", th::signal()))).child(check_licensing)),
             )
             .children(licensing);
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(th::S_16))
-            .child(kit::enter("rdpx-sessions", sessions, 260, 6.))
-            .child(kit::enter("rdpx-redirection", redirection, 300, 6.))
-            .child(kit::enter("rdpx-hardening", hardening, 340, 6.))
-            .child(kit::enter("rdpx-performance", performance, 380, 6.))
+        kit::groups().child(limits).child(sessions).child(redirection).child(program).child(sign_in).child(users).child(lockout).child(performance).child(service)
     }
 }
 
@@ -552,19 +514,16 @@ fn change_user(this: WeakEntity<RdpExtrasPanel>, req: Request, cx: &mut App) {
 }
 
 fn licensing_view(l: &Licensing) -> Div {
-    let line = |label: SharedString, value: SharedString| {
-        row().items_center().justify_between().gap(px(th::S_12)).child(kit::para(label)).child(kit::strong(value))
-    };
-    let mut col = div().flex().flex_col().gap(px(th::S_4));
     if let Some(n) = &l.note {
-        return col.child(hint(n.clone().into()));
+        return kit::card().child(kit::para(n.clone()));
     }
+    let line = |label: SharedString, value: SharedString| kit::setting(label).end(kit::para(value));
     let host = match l.session_host {
         Some(true) => t("מותקן", "Installed"),
         Some(false) => t("לא מותקן (עד 2 סשנים של מנהלים)", "Not installed (up to 2 admin sessions)"),
         None => t("לא ידוע", "Unknown"),
     };
-    col = col.child(line(t("תפקיד Remote Desktop Session Host", "Remote Desktop Session Host role"), host));
+    let mut rows = vec![line(t("תפקיד Remote Desktop Session Host", "Remote Desktop Session Host role"), host)];
     if let Some(lt) = l.licensing_type {
         let mode = match lt {
             2 => t("לפי מכשיר", "Per device"),
@@ -572,12 +531,12 @@ fn licensing_view(l: &Licensing) -> Div {
             5 => t("לא הוגדר", "Not configured"),
             n => format!("{n}").into(),
         };
-        col = col.child(line(t("מצב רישוי", "Licensing mode"), mode));
+        rows.push(line(t("סוג הרישיונות", "License type"), mode));
     }
     if let Some(d) = l.grace_days {
-        col = col.child(line(t("ימים שנותרו בתקופת החסד", "Grace period days left"), d.to_string().into()));
+        rows.push(line(t("ימים שנותרו בתקופת החסד", "Grace period days left"), d.to_string().into()));
     }
-    col
+    kit::stack(rows)
 }
 
 #[cfg(test)]

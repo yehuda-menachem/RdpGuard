@@ -1,10 +1,10 @@
 //! RDP server settings: on/off, listener port, NLA, security layer, encryption level.
 //! Every change is provisional on the service side; the global banner asks to confirm it.
 
-use super::kit::{self, Tone, Variant, row};
+use super::kit::{self, Icon, Tone, Variant, row};
 use super::text_input::TextInput;
-use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, theme as th, toast};
-use gpui::{App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
+use super::{Page, Store, ToastKind, call, confirm, refresh, store, t, theme as th, toast};
+use gpui::{AnyElement, App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::rdpconfig::{Encryption, RdpConfig, RdpConfigView, SecurityLayer};
 use rdpguard_core::service::ServiceStatus;
@@ -112,14 +112,9 @@ fn encryption_index(e: Encryption) -> usize {
     }
 }
 
-/// A short explanation under a control.
-fn hint(text: SharedString) -> Div {
-    let d = div().w_full().text_size(px(th::FS_12)).text_color(th::subtle()).child(text);
-    if is_rtl() { d.text_right() } else { d }
-}
-
-fn locked() -> Div {
-    row().child(kit::badge(t("נקבע במדיניות קבוצתית", "Set by Group Policy"), Tone::Neutral))
+/// Stands in for the control of a value that Group Policy decides.
+pub fn locked() -> Div {
+    row().items_center().gap(px(th::S_8)).child(kit::icon(Icon::Lock, 16., th::muted())).child(kit::small(t("נקבע במדיניות קבוצתית", "Set by Group Policy")))
 }
 
 impl Render for Rdp {
@@ -139,10 +134,10 @@ impl Render for Rdp {
 
         // ---- connection
         let w = weak.clone();
-        let enabled_row = if gpo("enabled") {
-            row().items_center().justify_between().child(kit::para(t("שולחן עבודה מרוחק מופעל", "Remote Desktop enabled"))).child(locked())
+        let enabled: AnyElement = if gpo("enabled") {
+            locked().into_any_element()
         } else {
-            kit::toggle_row("rdp-enabled", t("שולחן עבודה מרוחק מופעל", "Remote Desktop enabled"), c.enabled, move |_, _, cx| {
+            kit::toggle("rdp-enabled", c.enabled).on_click(move |_, _, cx| {
                 let new = RdpConfig { enabled: !c.enabled, ..c };
                 if c.enabled {
                     let w = w.clone();
@@ -161,6 +156,7 @@ impl Render for Rdp {
                     apply(w.clone(), new, cx);
                 }
             })
+            .into_any_element()
         };
 
         let port = self.port_value(cx);
@@ -170,9 +166,10 @@ impl Render for Rdp {
         let port_row = row()
             .items_center()
             .gap(px(th::S_8))
-            .child(div().w(px(120.)).child(self.port.clone()))
+            .children(busy.then(|| kit::busy_dot("rdp-busy", th::signal())))
+            .child(div().w(px(96.)).child(self.port.clone()))
             .child(
-                kit::button("rdp-port-apply", t("החל פורט", "Apply port"), if port_dirty { Variant::Primary } else { Variant::Standard })
+                kit::button("rdp-port-apply", t("החלף", "Change"), if port_dirty { Variant::Primary } else { Variant::Standard })
                     .when(port_dirty && !busy, |b| {
                         b.on_click(move |_, _, cx| {
                             let Some(p) = port else { return };
@@ -190,35 +187,38 @@ impl Render for Rdp {
                             );
                         })
                     })
-                    .when(!port_dirty || busy, |b| b.opacity(0.5)),
-            )
-            .children(busy.then(|| kit::busy_dot("rdp-busy", th::signal())));
+                    .when(!port_dirty || busy, kit::disabled),
+            );
 
-        let connection = kit::section(t("חיבור", "Connection"))
-            .child(enabled_row)
-            .child(kit::field(t("פורט האזנה", "Listening port"), port_row))
-            .children(port_error.map(|e| row().child(div().text_size(px(th::FS_12)).text_color(th::danger()).child(e))))
-            .child(hint(t(
-                "שינוי הפורט מעדכן את חוקי חומת האש של RDP ומפעיל מחדש את שירותי Remote Desktop.",
-                "Changing the port updates the RDP firewall rules and restarts Remote Desktop Services.",
-            )));
+        let connection = kit::group(t("חיבור", "Connection"))
+            .child(
+                kit::setting(t("שולחן עבודה מרוחק", "Remote Desktop"))
+                    .icon(Icon::Monitor)
+                    .sub(t("כבוי: אף אחד לא מתחבר, גם כשהגישה פתוחה", "Off: nobody connects, even while access is open"))
+                    .card(enabled),
+            )
+            .child(
+                kit::setting(t("פורט", "Port"))
+                    .icon(Icon::Plug)
+                    .sub(t("ההחלפה מעדכנת גם את חומת האש, ומנתקת לרגע את המחוברים", "Changing it also updates the firewall, and drops open connections for a moment"))
+                    .err(port_error)
+                    .card(port_row),
+            );
 
         // ---- security
         let w = weak.clone();
-        let nla_row = if gpo("nla") {
-            row().items_center().justify_between().child(kit::para(t("אימות ברמת הרשת (NLA)", "Network Level Authentication (NLA)"))).child(locked())
+        let nla: AnyElement = if gpo("nla") {
+            locked().into_any_element()
         } else {
-            kit::toggle_row("rdp-nla", t("אימות ברמת הרשת (NLA)", "Network Level Authentication (NLA)"), c.nla, move |_, _, cx| {
-                apply(w.clone(), RdpConfig { nla: !c.nla, ..c }, cx)
-            })
+            kit::toggle("rdp-nla", c.nla).on_click(move |_, _, cx| apply(w.clone(), RdpConfig { nla: !c.nla, ..c }, cx)).into_any_element()
         };
         let w = weak.clone();
         let security = if gpo("security") {
             locked()
         } else {
-            kit::segmented(
+            kit::combo(
                 "rdp-security",
-                vec![t("RDP (ישן)", "RDP (legacy)"), t("משא ומתן", "Negotiate"), "TLS".into()],
+                kit::choices([t("RDP (ישן)", "RDP (legacy)"), t("בחירה אוטומטית", "Negotiate"), "TLS".into()]),
                 security_index(c.security),
                 move |i, _, cx| {
                     let security = [SecurityLayer::Rdp, SecurityLayer::Negotiate, SecurityLayer::Tls][i];
@@ -232,9 +232,9 @@ impl Render for Rdp {
         let encryption = if gpo("encryption") {
             locked()
         } else {
-            kit::segmented(
+            kit::combo(
                 "rdp-encryption",
-                vec![t("נמוכה", "Low"), t("תואמת לקוח", "Client compatible"), t("גבוהה", "High"), "FIPS".into()],
+                kit::choices([t("נמוכה", "Low"), t("לפי הלקוח", "Client compatible"), t("גבוהה", "High"), "FIPS".into()]),
                 encryption_index(c.encryption),
                 move |i, _, cx| {
                     let encryption = [Encryption::Low, Encryption::ClientCompatible, Encryption::High, Encryption::Fips][i];
@@ -247,21 +247,25 @@ impl Render for Rdp {
                 Tone::Warn,
                 t("הגדרת אבטחה חלשה", "Weak security setting"),
                 Some(t(
-                    "בלי NLA, או עם שכבת RDP הישנה או הצפנה נמוכה, השרת חשוף יותר לניחוש סיסמאות ולהתחזות. בלי NLA גם חסימת ניסיונות הפריצה עלולה לא לזהות את כתובת התוקף, כי Windows לא תמיד רושם אותה. מומלץ: NLA מופעל, TLS או משא ומתן, והצפנה תואמת לקוח או גבוהה.",
-                    "Without NLA, or with the legacy RDP layer or low encryption, the server is more exposed to password guessing and impersonation. Without NLA, brute-force blocking may also miss the attacker's address, because Windows does not always log it. Recommended: NLA on, TLS or Negotiate, client-compatible or high encryption.",
+                    "בלי NLA, או עם שכבת RDP הישנה או הצפנה נמוכה, קל יותר לנחש סיסמאות ולהתחזות לשרת. בלי NLA גם החסימה האוטומטית עלולה לפספס, כי Windows לא תמיד רושם את כתובת התוקף.",
+                    "Without NLA, or with the legacy RDP layer or low encryption, passwords are easier to guess and the server easier to impersonate. Without NLA, automatic banning may also miss, because Windows does not always log the attacker's address.",
                 )),
             )
         });
-        let security_card = kit::section(t("אבטחה", "Security"))
-            .child(nla_row)
-            // Wrapped in a row so the segmented controls keep their natural width.
-            .child(kit::field(t("שכבת אבטחה", "Security layer"), row().child(security)))
-            .child(kit::field(t("רמת הצפנה מינימלית", "Minimum encryption level"), row().child(encryption)))
-            .child(hint(t(
-                "שינויי אבטחה חלים על חיבורים חדשים בלבד. גם הם יחזרו אם לא תאשר אותם תוך 3 דקות.",
-                "Security changes apply to new connections only. They also revert unless confirmed within 3 minutes.",
-            )))
-            .children(weak_spot);
+        let security_group = kit::group(t("אבטחה", "Security"))
+            .children(weak_spot)
+            .child(
+                kit::setting(t("זיהוי לפני התחברות (NLA)", "Network Level Authentication (NLA)"))
+                    .icon(Icon::Shield)
+                    .sub(t("הסיסמה נבדקת לפני שהשרת פותח סשן", "The password is checked before the server opens a session"))
+                    .card(nla),
+            )
+            .child(kit::setting(t("שכבת אבטחה", "Security layer")).icon(Icon::Key).sub(t("איך השרת מזדהה ומצפין", "How the server identifies itself and encrypts")).card(security))
+            .child(kit::setting(t("הצפנה מינימלית", "Minimum encryption")).icon(Icon::Lock).card(encryption))
+            .child(kit::note(t(
+                "שינוי כאן חל על חיבורים חדשים, וחוזר לקדמותו אם לא תאשר אותו תוך 3 דקות.",
+                "A change here applies to new connections, and is undone unless you confirm it within 3 minutes.",
+            )));
 
         let policy_note = (!v.policy.is_empty()).then(|| {
             kit::banner(
@@ -274,13 +278,10 @@ impl Render for Rdp {
             )
         });
 
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(th::S_16))
+        let body = kit::groups()
             .children(policy_note)
-            .child(kit::enter("rdp-connection", connection, 160, 6.))
-            .child(kit::enter("rdp-security-card", security_card, 220, 6.))
+            .child(connection)
+            .child(security_group)
             .child(self.extras.clone());
         kit::page("rdp-page", title, None, body)
     }

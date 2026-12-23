@@ -2,7 +2,7 @@
 //! always-on list (reachable even when RDP is closed). Each tab keeps its own draft of rows; Save
 //! validates the current tab and sends it to the service.
 
-use super::kit::{self, Tone, Variant, col, row};
+use super::kit::{self, Icon, Tone, Variant, col, row};
 use super::text_input::TextInput;
 use super::{ToastKind, call, confirm, refresh, t, theme as th, toast};
 use gpui::{Context, Entity, Focusable, Hsla, SharedString, Window, div, prelude::*, px};
@@ -46,7 +46,7 @@ pub struct Lists {
 }
 
 const ADDR_W: f32 = 200.;
-const OPEN_W: f32 = 56.;
+const OPEN_W: f32 = 116.;
 const REMOVE_W: f32 = 64.;
 
 impl Lists {
@@ -65,9 +65,9 @@ impl Lists {
     }
 
     fn make_row(&mut self, c: &Client, cx: &mut Context<Self>) -> Row {
-        let input = |cx: &mut Context<Self>, placeholder: &str, text: &str, ltr: bool| {
+        let input = |cx: &mut Context<Self>, he: &str, en: &str, text: &str, ltr: bool| {
             let e = cx.new(|cx| {
-                let mut i = TextInput::new(placeholder, cx);
+                let mut i = TextInput::localized(he, en, cx);
                 i.set_ltr(ltr);
                 i.set_text(text.to_string(), cx);
                 i
@@ -77,8 +77,8 @@ impl Lists {
             e
         };
         // Addresses stay left-to-right in Hebrew too; the name follows the UI language.
-        let address = input(cx, "x.x.x.x", &c.address, true);
-        let name = input(cx, &t("שם לזיהוי (לא חובה)", "Label (optional)"), &c.name, false);
+        let address = input(cx, "כתובת IPv4", "IPv4 address", &c.address, true);
+        let name = input(cx, "שם לזיהוי, לא חובה", "Name, optional", &c.name, false);
         self.next_id += 1;
         Row { id: self.next_id, address, name, is_open: c.is_open, flagged: false }
     }
@@ -273,28 +273,18 @@ impl Lists {
             let (title, body) = match tab {
                 Tab::White => (
                     t("הרשימה הלבנה ריקה", "The whitelist is empty"),
-                    t("כתובות כאן יקבלו גישה כשתפתח חלון \"רשימה לבנה\".", "Addresses here get access when you open a \"Whitelist\" window."),
+                    t("כתובות כאן יוכלו להתחבר כשתפתח גישה לרשימה הלבנה.", "Addresses here can connect while access is open to the whitelist."),
                 ),
                 Tab::Always => (
-                    t("אין כתובות מורשות תמיד", "No always-on addresses"),
+                    t("אין כתובות שמורשות תמיד", "No always-allowed addresses"),
                     t("הוסף כאן את הכתובת שממנה אתה מנהל את המחשב.", "Add the address you administer this machine from."),
                 ),
             };
-            return kit::card().child(
-                div()
-                    .py(px(th::S_20))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(th::S_8))
-                    .child(kit::strong(title))
-                    .child(kit::small(body))
-                    .child(
-                        div().pt(px(th::S_4)).child(
-                            kit::button("lists-add-empty", t("הוסף כתובת", "Add address"), Variant::Primary)
-                                .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
-                        ),
-                    ),
+            return kit::card().child(kit::empty_state(Icon::List, title, body)).child(
+                row().justify_center().pb(px(th::S_16)).child(
+                    kit::button("lists-add-empty", t("הוסף כתובת", "Add address"), Variant::Primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                ),
             );
         }
         let errors = self.row_errors(tab, cx);
@@ -307,7 +297,7 @@ impl Lists {
             .child(div().w(px(ADDR_W)).flex_none().child(label(t("כתובת IP", "IP address"))))
             .child(div().flex_1().min_w(px(0.)).child(label(t("שם", "Name"))))
             .when(always, |d| {
-                d.child(div().w(px(OPEN_W)).flex_none().child(row().justify_center().child(kit::small(t("פתוח", "Open")))))
+                d.child(div().w(px(OPEN_W)).flex_none().child(row().child(kit::small(t("מורשה", "Allowed")))))
             })
             .child(div().w(px(REMOVE_W)).flex_none());
         let lines: Vec<_> = rows
@@ -322,7 +312,7 @@ impl Lists {
                     .child(div().flex_1().min_w(px(0.)).child(outline(false, r.name.clone())))
                     .when(always, |d| {
                         d.child(
-                            div().w(px(OPEN_W)).flex_none().flex().justify_center().child(
+                            row().w(px(OPEN_W)).flex_none().child(
                                 kit::toggle(SharedString::from(format!("list-open-{id}")), r.is_open)
                                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(tab, id, cx))),
                             ),
@@ -343,23 +333,23 @@ impl Lists {
                     .children(err.map(|e| row().px(px(11.)).child(kit::small(e).text_color(th::danger()))))
             })
             .collect();
-        kit::card().gap(px(th::S_8)).child(header).children(lines)
+        kit::card().p(px(th::S_12)).gap(px(th::S_8)).child(header).children(lines)
     }
 }
 
-/// Quiet "Remove" that turns danger on hover, so the destructive meaning shows before the click.
+/// "Remove" that turns danger on hover, so the destructive meaning shows before the click.
 /// (kit's Subtle variant already sets a hover style, and gpui allows only one.)
 fn remove_button(id: SharedString) -> gpui::Stateful<gpui::Div> {
     kit::tabbable(kit::ring_border(div().id(id)))
-        .h(px(26.))
+        .h(px(32.))
         .px(px(th::S_8))
         .flex()
         .items_center()
-        .rounded(px(th::R_4))
-        .text_size(px(th::FS_12))
-        .text_color(th::muted())
+        .rounded(px(th::R_CTL))
+        .text_size(px(th::FS_14))
+        .text_color(th::signal())
         .cursor_pointer()
-        .hover(|s| s.bg(th::wash_strong()).text_color(th::danger()))
+        .hover(|s| s.bg(th::wash()).text_color(th::danger()))
         .child(t("הסר", "Remove"))
 }
 
@@ -373,7 +363,7 @@ fn outline(bad: bool, input: Entity<TextInput>) -> gpui::Div {
         c
     };
     // Clip: a value longer than the box would otherwise paint over the next column.
-    div().p(px(1.)).rounded(px(th::R_8 + 2.)).border_1().border_color(color).overflow_hidden().child(input)
+    div().p(px(1.)).rounded(px(th::R_CTL + 2.)).border_1().border_color(color).overflow_hidden().child(input)
 }
 
 impl Render for Lists {
@@ -381,11 +371,11 @@ impl Render for Lists {
         let tab = self.tab;
         let dirty = self.is_dirty(tab, cx);
         let this = cx.weak_entity();
-        let tabs = kit::segmented(
+        let tabs = kit::tabs(
             "lists-tab",
             vec![
                 t(format!("רשימה לבנה ({})", self.rows[0].len()), format!("Whitelist ({})", self.rows[0].len())),
-                t(format!("מורשות תמיד ({})", self.rows[1].len()), format!("Always-on ({})", self.rows[1].len())),
+                t(format!("מורשים תמיד ({})", self.rows[1].len()), format!("Always allowed ({})", self.rows[1].len())),
             ],
             tab.index(),
             move |i, _, cx| {
@@ -397,42 +387,36 @@ impl Render for Lists {
         );
         let hint = match tab {
             Tab::White => t(
-                "כתובות שמקבלות גישה כשנפתח חלון \"רשימה לבנה\" או \"רשימה לבנה + מקומי\".",
-                "Addresses that get access while a \"Whitelist\" or \"Whitelist + local\" window is open.",
+                "יכולות להתחבר רק בזמן שהגישה פתוחה לרשימה הלבנה.",
+                "These can connect only while access is open to the whitelist.",
             ),
             Tab::Always => t(
-                "כתובות שמגיעות ל-RDP גם כשהוא \"סגור\" (למעט נעילת חירום), כשהן מסומנות \"פתוח\". שמור כאן את הכתובת שממנה אתה מנהל את המחשב.",
-                "Addresses that reach RDP even while it is \"closed\" (except emergency lockdown) when marked \"Open\". Keep the address you administer this machine from here.",
+                "יכולות להתחבר גם כשהגישה סגורה, חוץ מנעילת חירום. שמור כאן את הכתובת שממנה אתה מנהל את המחשב.",
+                "These can connect even while access is closed, except in an emergency lockdown. Keep the address you administer this machine from here.",
             ),
         };
-        let actions = kit::button("lists-reload", t("טען מחדש", "Reload"), Variant::Standard)
-            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
-        let toolbar = row()
-            .w_full()
+        let actions = row()
             .items_center()
-            .justify_between()
-            .gap(px(th::S_12))
-            .child(tabs)
+            .gap(px(th::S_8))
+            .when(dirty, |d| d.child(kit::small(t("יש שינויים שלא נשמרו", "Unsaved changes"))))
             .child(
-                row()
-                    .items_center()
-                    .gap(px(th::S_8))
-                    .when(dirty, |d| d.child(kit::badge(t("שינויים לא שמורים", "Unsaved changes"), Tone::Warn)))
-                    .child(
-                        kit::button("lists-add", t("הוסף", "Add"), Variant::Standard)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
-                    )
-                    .child(
-                        // Primary only when there is something to save; otherwise it reads as done.
-                        kit::button("lists-save", t("שמור", "Save"), if dirty { Variant::Primary } else { Variant::Standard })
-                            .when(self.saving || !dirty, |d| d.opacity(0.5).cursor_default())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if dirty {
-                                    this.save(cx)
-                                }
-                            })),
-                    ),
+                kit::button("lists-reload", t("טען מחדש", "Reload"), Variant::Standard)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
+            .child(
+                // Primary only when there is something to save; otherwise it reads as done.
+                kit::button("lists-save", t("שמור", "Save"), if dirty { Variant::Primary } else { Variant::Standard })
+                    .when(self.saving || !dirty, kit::disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if dirty {
+                            this.save(cx)
+                        }
+                    })),
             );
+        let toolbar = row().w_full().items_center().justify_between().gap(px(th::S_12)).child(tabs).child(
+            kit::button("lists-add", t("הוסף כתובת", "Add address"), Variant::Standard)
+                .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+        );
         let first_load = self.loading && self.rows.iter().all(Vec::is_empty);
         let list = if first_load { kit::card().child(kit::empty(t("טוען…", "Loading…"))) } else { self.list_card(cx) };
         let body = col()
@@ -444,6 +428,6 @@ impl Render for Lists {
             .child(toolbar)
             .child(kit::para(hint).w_full())
             .child(list.w_full());
-        kit::page("lists", t("רשימות כתובות", "Address lists"), Some(actions.into_any_element()), body)
+        kit::page("lists", t("כתובות מורשות", "Allowed addresses"), Some(actions.into_any_element()), body)
     }
 }

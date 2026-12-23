@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel=stylesheet><link rel=stylesheet href=shared.css><script src=shared.js></script>
+<style>
+.win{font-family:Rubik;background:var(--bg);color:var(--ink)}
+.l{--bg:#f4f5f2;--card:#fff;--ln:#dfe2dc;--ink:#17201c;--mut:#5a655f;--bad:#b3261e}.d{--bg:#1b201e;--card:#252b28;--ln:#353d39;--ink:#f1f4f2;--mut:#a9b4ae;--bad:#ff9d94}
+.win.closed{--f:#0f5b48;--fi:#fff;--fm:#c5e3d9;--fl:#2f7a66}.win.open{--f:#f5a524;--fi:#241600;--fm:#4d3300;--fl:#c47d0c}
+.body{display:flex;flex:1;min-height:0}nav{width:204px;padding:46px 10px 14px;display:flex;flex-direction:column;gap:2px;background:var(--bg)}
+nav .who{padding:0 12px 18px;font-weight:600;font-size:16px;display:flex;gap:10px;align-items:center}nav .who .ic{color:var(--ink)}
+nav a{height:38px;display:flex;align-items:center;gap:12px;padding:0 12px;border-radius:10px;color:var(--mut)}nav a.on{background:var(--f);color:var(--fi);font-weight:500}nav a b{margin-right:auto;font-weight:500;font-size:13px}nav hr{border:0;height:10px}
+main{flex:1;display:flex;flex-direction:column;min-width:0;padding:34px 0 0 0}
+.field{background:var(--f);color:var(--fi);border-radius:0 18px 0 0;height:392px;padding:34px 40px 32px;display:flex;flex-direction:column}
+.big{font-size:76px;font-weight:700;line-height:1;letter-spacing:-1px}.sub{font-size:18px;color:var(--fm);margin-top:12px;font-weight:500}
+.say{margin-top:auto;font-size:21px;line-height:2.1;font-weight:500}.pick{display:inline-flex;align-items:center;gap:8px;border-bottom:2px solid var(--fm);line-height:1.35;font-weight:600;margin:0 5px}
+.cta{height:46px;padding:0 26px;border-radius:12px;font-weight:600;font-size:16px;background:var(--fi);color:var(--f);white-space:nowrap}.open .cta{background:var(--fi);color:#ffd48c}
+.foot{display:flex;align-items:flex-end;margin-top:16px;gap:16px;color:var(--fm)}
+.time{font-size:104px;font-weight:600;line-height:.9;font-variant-numeric:tabular-nums;letter-spacing:-2px;direction:ltr;text-align:right}.bar{height:8px;border-radius:4px;background:var(--fl);margin-top:20px}.open .bar{background:#fbd28a}.bar i{display:block;width:87%;height:100%;border-radius:4px;background:var(--fi)}
+.low{flex:1;background:var(--bg);display:grid;grid-template-columns:1.25fr 1fr;gap:36px;padding:24px 40px 0}
+h3{font-size:15px;font-weight:600;margin-bottom:6px}.r{display:flex;align-items:center;gap:12px;height:44px;border-bottom:1px solid var(--ln)}.r .ip,.r span.m{color:var(--mut);margin-right:auto}.r:last-child{border:0}
+.lk{height:36px;padding:0 16px;border-radius:10px;border:1.500px solid var(--bad);color:var(--bad);font-weight:600;margin-top:12px}
+</style><body><script>
+const sh=(c,f,a,b)=>`<div class="win ${c}">${caps}<div class=body><nav><div class=who>${ic('shield',20,2)}RdpGuard</div>${nav()}</nav><main><div class=field>${f}</div><div class=low><div>${a}</div><div>${b}</div></div></main></div></div>`;
+const r=(n,e)=>`<div class=r>${n}${e}</div>`;
+const lock=`<h3>נעילת חירום</h3><p style="color:var(--mut)">חוסמת את כולם מיד, גם את מי שמורשה תמיד.</p><button class=lk>נעל עכשיו</button>`;
+document.body.innerHTML=sh('l closed',`<div class=big>סגור</div><div class=sub>רק שרת גיבוי יכול להתחבר לשרת הזה</div><div class=say>פתח גישה <span class=pick>לרשימה הלבנה ${ic('down',16,2)}</span> למשך <span class=pick>שעה ${ic('down',16,2)}</span></div><div class=foot style="align-items:center"><button class=cta>פתח עד 18:45</button><span class=grow></span><span>אחר כך נסגר לבד</span></div>`,
+`<h3>מי יוכל להתחבר</h3>`+r('בית',ip('84.229.10.4'))+r('משרד',ip('31.154.2.77'))+r('שרת גיבוי, תמיד',ip('10.0.0.5')),lock)
++sh('d open',`<div style="font-size:26px;font-weight:600">פתוח לרשימה הלבנה</div><div class=sub style="margin-top:4px">נסגר לבד ב-18:27</div><div style="margin-top:auto"><div class=time>41:56</div><div class=bar><i></i></div></div><div class=foot style="align-items:center;margin-top:22px"><button class=cta>סגור עכשיו</button><span class=grow></span><span style="font-weight:500">אחר כך: רק מורשים תמיד</span></div>`,
+`<h3>מי יכול להתחבר עכשיו</h3>`+r('בית <span style="color:#7fd6a4;font-size:13px;font-weight:500">מחובר</span>',ip('84.229.10.4'))+r('משרד',ip('31.154.2.77'))+r('שרת גיבוי, תמיד',ip('10.0.0.5')),lock);
+</script>

@@ -1,9 +1,9 @@
 //! Control another computer: the sign-in form, the live connection, and the switch that lets other
 //! computers on the home network control this one. Works without the service on this computer.
 
-use super::kit::{self, Tone, Variant, col, row};
+use super::kit::{self, Icon, Tone, Variant, ltr, row};
 use super::text_input::TextInput;
-use super::{Page, Store, ToastKind, call, confirm, demo, is_rtl, store, switch_link, t, theme as th, toast};
+use super::{Page, Store, ToastKind, call, confirm, demo, store, switch_link, t, theme as th, toast};
 use gpui::{App, Context, Div, Entity, KeyDownEvent, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::remote::{self, Conn, HostKey, Target, Trust};
@@ -23,17 +23,6 @@ pub struct Remote {
     access_error: Option<SharedString>,
     access_busy: bool,
     was_visible: bool,
-}
-
-/// Keep a machine string left-to-right inside a Hebrew sentence (LRE … PDF).
-fn ltr(s: &str) -> String {
-    format!("\u{202A}{s}\u{202C}")
-}
-
-/// Wrapping text on the start side.
-fn wrap(d: Div) -> Div {
-    let d = d.w_full().min_w(px(0.));
-    if is_rtl() { d.text_right() } else { d }
 }
 
 /// The common ssh failures in plain words; anything else as ssh said it.
@@ -189,50 +178,44 @@ impl Remote {
     fn form(&self, cx: &mut Context<Self>) -> Div {
         let link = self.store.read(cx).link.clone();
         let busy = self.connecting;
-        let field = |label: SharedString, input: &Entity<TextInput>| kit::field(label, div().w(px(320.)).child(input.clone()));
+        let field = |row: kit::Setting, input: &Entity<TextInput>| row.end(div().w(px(270.)).child(input.clone()));
         let button = kit::button("remote-connect", if busy { t("מתחבר…", "Connecting…") } else { t("התחבר", "Connect") }, Variant::Primary)
-            .when(busy, |b| b.opacity(0.6))
+            .when(busy, kit::disabled)
             .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
-        kit::section(t("התחברות לשרת", "Connect to a server"))
+        kit::group(t("התחברות לשרת", "Connect to a server"))
             .children(link.map(|l| {
                 kit::banner(
                     Tone::Bad,
                     t(format!("החיבור ל-{} נותק", ltr(&l.target.host)), format!("The connection to {} was lost", l.target.host)),
                     Some(t("הזן סיסמה כדי להתחבר שוב, או חזור למחשב הזה.", "Enter the password to connect again, or go back to this computer.")),
                 )
-                .child(div().flex_none().child(kit::button("remote-back", t("חזור למחשב הזה", "Back to this computer"), Variant::Standard).on_click(|_, _, cx| switch_link(None, cx))))
+                .child(kit::button("remote-back", t("חזור למחשב הזה", "Back to this computer"), Variant::Standard).on_click(|_, _, cx| switch_link(None, cx)))
             }))
-            .child(wrap(kit::para(t(
-                "כל המסכים בתוכנה יעברו לשלוט במחשב השני. צריך שם משתמש עם הרשאות מנהל באותו מחשב.",
-                "Every screen in this program will control the other computer. The user must be an administrator there.",
-            ))))
+            .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("ההתחברות נכשלה", "Could not connect"), Some(e))))
             .child(
-                col()
-                    .gap(px(th::S_12))
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                        if ev.keystroke.key == "enter" && !this.connecting {
-                            this.submit(cx);
-                        }
-                    }))
-                    .child(field(t("שם המחשב או כתובת", "Computer name or address"), &self.host))
-                    .child(field(t("שם משתמש", "User name"), &self.user))
-                    .child(field(t("סיסמה", "Password"), &self.password)),
+                kit::stack(vec![
+                    field(kit::setting(t("כתובת או שם מחשב", "Address or computer name")), &self.host),
+                    field(kit::setting(t("שם משתמש", "User name")).sub(t("מנהל מערכת באותו שרת", "An administrator on that server")), &self.user),
+                    field(kit::setting(t("סיסמה", "Password")).sub(t("לא נשמרת. עם מפתח SSH, השאר ריק", "Not saved. With an SSH key, leave it empty")), &self.password),
+                ])
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "enter" && !this.connecting {
+                        this.submit(cx);
+                    }
+                })),
             )
-            .child(wrap(kit::small(t(
-                "הסיסמה לא נשמרת. אם מוגדר לך מפתח SSH, אפשר להשאיר אותה ריקה.",
-                "The password is not saved. If you have an SSH key set up, leave it empty.",
-            ))))
-            .children(self.error.clone().map(|e| wrap(kit::small(e).text_color(th::danger()))))
-            .child(row().items_center().gap(px(th::S_8)).child(button).children(busy.then(|| kit::busy_dot("remote-busy", th::signal()))))
+            .child(row().pt(px(th::S_8)).items_center().gap(px(th::S_8)).child(button).children(busy.then(|| kit::busy_dot("remote-busy", th::signal()))))
     }
 
     fn connected(l: &Conn) -> Div {
-        kit::section(t("מחובר לשרת", "Connected to a server"))
-            .child(info(t("מחשב", "Computer"), &l.computer))
-            .child(info(t("כתובת", "Address"), &l.target.address()))
-            .child(info(t("משתמש", "User"), &l.target.user))
-            .child(info(t("גרסת RdpGuard", "RdpGuard version"), &l.version))
-            .child(row().child(kit::button("remote-disconnect", t("התנתק וחזור למחשב הזה", "Disconnect and go back to this computer"), Variant::Standard).on_click(|_, _, cx| switch_link(None, cx))))
+        kit::group(t("מחובר לשרת", "Connected to a server"))
+            .child(kit::stack(vec![
+                info(t("מחשב", "Computer"), &l.computer),
+                info(t("כתובת", "Address"), &l.target.address()),
+                info(t("משתמש", "User"), &l.target.user),
+                info(t("גרסת RdpGuard", "RdpGuard version"), &l.version),
+            ]))
+            .child(row().pt(px(th::S_8)).child(kit::button("remote-disconnect", t("התנתק", "Disconnect"), Variant::Standard).on_click(|_, _, cx| switch_link(None, cx))))
     }
 
     // ---------------------------------------------------------------- this computer as a server
@@ -273,20 +256,20 @@ impl Remote {
         let title = if remote {
             t("שליטה מרחוק בשרת", "Remote control of the server")
         } else {
-            t("אפשר שליטה במחשב הזה", "Let others control this computer")
+            t("שליטה במחשב הזה", "Control of this computer")
         };
-        let card = kit::section(title);
-        let error = self.access_error.clone().map(|e| wrap(kit::small(e).text_color(th::danger())));
+        let card = kit::group(title);
+        let error = self.access_error.clone().map(|e| kit::banner(Tone::Bad, t("הפעולה נכשלה", "That did not work"), Some(e)));
         let Some(v) = self.access.clone() else {
             return match error {
                 Some(e) => card.child(e),
-                None => card.child(kit::para(t("טוען…", "Loading…"))),
+                None => card.child(kit::card().child(kit::empty(t("טוען…", "Loading…")))),
             };
         };
         let weak = cx.weak_entity();
         let busy = self.access_busy;
         let (on, range) = (v.enabled, v.range.clone());
-        let toggle = kit::toggle_row("remote-access", t("שליטה מהרשת הביתית (SSH)", "Control from the home network (SSH)"), on, move |_, _, cx| {
+        let toggle = kit::toggle("remote-access", on).on_click(move |_, _, cx| {
             if busy {
                 return;
             }
@@ -313,14 +296,13 @@ impl Remote {
             };
             confirm(cx, title, body, ok, on, move |_, cx| Self::set_access(weak.clone(), !on, cx));
         });
-        card.child(toggle)
-            .children(busy.then(|| {
-                row()
-                    .items_center()
-                    .gap(px(th::S_8))
-                    .child(kit::busy_dot("access-busy", th::signal()))
-                    .child(kit::small(if on { t("מכבה…", "Turning off…") } else { t("מפעיל… התקנה ראשונה יכולה לקחת כמה דקות.", "Turning on… a first install can take a few minutes.") }))
-            }))
+        let progress = busy.then(|| if on { t("מכבה…", "Turning off…") } else { t("מפעיל… בפעם הראשונה זה יכול לקחת כמה דקות", "Turning on… the first time can take a few minutes") });
+        card.child(
+            kit::setting(t("מחשבים ברשת הביתית יכולים לשלוט כאן", "Computers on the home network can control this one"))
+                .icon(Icon::Network)
+                .sub(progress.unwrap_or_else(|| t("דרך SSH, עם סיסמה של מנהל המחשב", "Over SSH, with this computer's administrator password")))
+                .card(row().items_center().gap(px(th::S_12)).children(busy.then(|| kit::busy_dot("access-busy", th::signal()))).child(toggle)),
+        )
             .children(error)
             .when(on && !v.running, |c| {
                 c.child(kit::banner(Tone::Warn, t("שרת ה-SSH לא פועל", "The SSH server is not running"), Some(t("כבה והפעל מחדש את השליטה מרחוק.", "Turn remote control off and on again."))))
@@ -328,25 +310,27 @@ impl Remote {
             .when(on, |c| {
                 let address = v.address.clone().unwrap_or_else(|| v.computer.clone());
                 let address = if v.port == 22 { address } else { format!("{address}:{}", v.port) };
-                c.child(info(t("כתובת להתחברות", "Address to connect to"), &address))
-                    .child(info(t("שם המחשב", "Computer name"), &v.computer))
-                    .child(info(t("מי יכול להתחבר", "Who can connect"), &v.range))
-                    .children(v.fingerprint.as_ref().map(|f| info(t("טביעת אצבע", "Fingerprint"), f)))
+                let mut rows = vec![
+                    info(t("כתובת להתחברות", "Address to connect to"), &address),
+                    info(t("שם המחשב", "Computer name"), &v.computer),
+                    info(t("מי יכול להתחבר", "Who can connect"), &v.range),
+                ];
+                rows.extend(v.fingerprint.as_ref().map(|f| {
+                    // Compared character by character with the other computer's screen, hence monospace.
+                    kit::setting(t("טביעת אצבע", "Fingerprint")).end(kit::mono(f.clone()))
+                }));
+                c.child(kit::stack(rows))
             })
-            .child(wrap(kit::small(t(
-                "טווח הרשת הביתית נקבע בהגדרות. לשליטה מחוץ לבית השתמש בבוט הטלגרם.",
-                "The home network range is set in Settings. To control it from outside, use the Telegram bot.",
-            ))))
+            .child(kit::note(t(
+                "טווח הרשת הביתית נקבע בהגדרות. לשליטה מחוץ לבית יש את בוט הטלגרם.",
+                "The home network range is set in Settings. From outside, use the Telegram bot.",
+            )))
     }
 }
 
-/// Label on the start side, machine value on the end side.
+/// A fact about a computer.
 fn info(label: SharedString, value: &str) -> Div {
-    row()
-        .justify_between()
-        .gap(px(th::S_16))
-        .child(div().flex_none().child(kit::small(label)))
-        .child(kit::mono(value.to_string()).min_w(px(0.)).text_size(px(th::FS_14)))
+    kit::setting(label).end(kit::para(ltr(value)))
 }
 
 fn ask_trust(this: WeakEntity<Remote>, target: Target, key: HostKey, cx: &mut App) {
@@ -384,7 +368,7 @@ impl Render for Remote {
             Some(l) => Self::connected(l),
             None => self.form(cx),
         };
-        let body = div().flex().flex_col().gap(px(th::S_16)).child(first).when(running, |d| d.child(self.access_card(cx)));
+        let body = kit::groups().child(first).when(running, |d| d.child(self.access_card(cx)));
         kit::page("remote", t("מחשב מרוחק", "Remote computer"), None, body)
     }
 }

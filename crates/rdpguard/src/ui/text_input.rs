@@ -40,7 +40,8 @@ actions!(
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
-    placeholder: SharedString,
+    /// Hebrew and English: picked when drawn, so it follows a language switch.
+    placeholder: [SharedString; 2],
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -64,7 +65,7 @@ impl TextInput {
         TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
-            placeholder: placeholder.to_string().into(),
+            placeholder: [placeholder.to_string().into(), placeholder.to_string().into()],
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -75,6 +76,11 @@ impl TextInput {
             force_ltr: false,
             masked: false,
         }
+    }
+
+    /// `new` with a placeholder per language.
+    pub fn localized(he: &str, en: &str, cx: &mut Context<Self>) -> Self {
+        TextInput { placeholder: [he.to_string().into(), en.to_string().into()], ..Self::new("", cx) }
     }
 
     /// Keep this input left-to-right even in Hebrew (e.g. "123, 456" or a bot token).
@@ -574,7 +580,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), crate::ui::theme::subtle())
+            (input.placeholder[!crate::ui::is_rtl() as usize].clone(), crate::ui::theme::subtle())
         } else {
             (content, style.color)
         };
@@ -647,7 +653,7 @@ impl Element for TextElement {
                         let b = left + line.x_for_index(selected_range.end + off);
                         Bounds::from_corners(point(a.min(b), bounds.top()), point(a.max(b), bounds.bottom()))
                     },
-                    crate::ui::theme::signal_wash(),
+                    crate::ui::theme::tint(crate::ui::theme::signal(), 0.25),
                 )),
                 None,
             )
@@ -736,12 +742,12 @@ impl Render for TextInput {
             .line_height(px(20.))
             .child(
                 div()
-                    .h(px(34.))
+                    .h(px(32.))
                     .w_full()
                     .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .bg(crate::ui::theme::wash())
+                    .py(px(5.))
+                    .rounded(px(crate::ui::theme::R_CTL))
+                    .bg(crate::ui::theme::ground())
                     .border_1()
                     .border_color(if focused { crate::ui::theme::signal() } else { crate::ui::theme::line_strong() })
                     .text_color(crate::ui::theme::ink())
