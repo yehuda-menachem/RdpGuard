@@ -128,11 +128,9 @@ pub fn scope_state() -> Option<String> {
     let _g = guard();
     load::<ScopeState>(&crate::paths::scope_state()).scope
 }
-pub fn set_scope_state(scope: &str) {
+pub fn set_scope_state(scope: &str) -> Result<()> {
     let _g = guard();
-    if let Err(e) = save(&crate::paths::scope_state(), &ScopeState { scope: Some(scope.into()) }) {
-        crate::warn!("Failed to persist scope state '{scope}': {e}");
-    }
+    save(&crate::paths::scope_state(), &ScopeState { scope: Some(scope.into()) })
 }
 
 // ---- tasks ----
@@ -235,6 +233,17 @@ pub fn owned_policy() -> Vec<String> {
 pub fn set_owned_policy(names: &[String]) -> Result<()> {
     let _g = guard();
     save(&crate::paths::owned_policy(), &names)
+}
+
+// ---- remote control over SSH ----
+
+pub fn remote_access() -> bool {
+    let _g = guard();
+    load(&crate::paths::remote_access())
+}
+pub fn set_remote_access(on: bool) -> Result<()> {
+    let _g = guard();
+    save(&crate::paths::remote_access(), &on)
 }
 
 // ---- unconfirmed RDP settings ----

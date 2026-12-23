@@ -12,9 +12,11 @@ A single `rdpguard.exe` with three roles:
 | `rdpguard.exe` | Native GPUI UI (100% Rust, GPU-rendered), RTL Hebrew / English, tray icon |
 | `rdpguard.exe --service` | Windows service (LocalSystem), run by the SCM |
 | `rdpguard.exe <command>` | CLI, for example `rdpguard open whitelist 30` |
+| `rdpguard.exe relay` | Server side of remote control, started over SSH |
 
 ```
 UI / CLI ──named pipe \\.\pipe\RdpGuardPipe (SYSTEM+Admins only)──▶ service
+UI on another PC ──ssh.exe──▶ sshd ──▶ `rdpguard.exe relay` ──same pipe──▶ service
 Telegram ──HTTPS long polling──────────────────────────────────────▶ service
 service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 ```
@@ -29,21 +31,44 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 
 - **Firewall:** RdpGuard does not add its own allow rule. It changes `RemoteAddresses`/`Enabled` on the existing inbound RDP rules. A rule matches by the port from the registry, or by the "Remote Desktop" group plus svchost. `127.0.0.1` is always appended, because an empty RemoteAddresses means `*`.
 - **Scopes:** CloseRdp (always-on list only), RemoteSystems (`*`), WhiteList, LocalComputers, LocalComputersAndWhiteList. Lockdown disables all the rules.
+- **Enforcement:** every 30 s the service compares the RDP rules with what it last wrote (or, in lockdown, checks that none is enabled) and undoes outside changes. A disabled rule outside lockdown is left alone, because it lets nobody in.
 - **Tasks:** a chain of open leg → revert leg. The revert leg reads the default at execution time. Newest first, and only `tasks[0]` matters.
-- **Restart safety:** the persisted state lives in `scope-state.json`. At startup an in-progress window is re-opened. On a controlled stop, RDP is narrowed to always-on without overwriting the persisted intent.
-- **Bans:** a separate block rule (`RdpGuard - Brute-force block`, all protocols). An empty list deletes the rule, because an empty block rule means "block everyone". Local IPs and IPs in the lists are never banned.
+- **Restart safety:** the persisted state lives in `scope-state.json`. At startup an in-progress window is re-opened. On a controlled stop, RDP is narrowed to always-on without overwriting the persisted intent. Until a first scope is applied, the rules are not RdpGuard's: list edits, restarts and stops leave them alone.
+- **Bans:** a separate block rule (`RdpGuard - Brute-force block`, all protocols). An empty list deletes the rule, because an empty block rule means "block everyone". Local IPs and IPs in the lists are never banned. An IPv6 address is counted and banned as its /64 network; this machine's own /64 is treated as local.
 - **Security:** the data folder ACL allows SYSTEM+Admins only. The pipe has the same ACL plus FIRST_PIPE_INSTANCE. In release builds the client checks that the pipe's PID belongs to the service. Telegram only accepts allowed chat ids, drops messages older than 5 minutes, requires `confirm` for `open all` and `lockdown`, and never writes the token to the log.
 
 ## UI (GPUI)
 
-- **Design:** design language after Arke (palette, spacing, radii 4/8/12, Segoe UI Variable, Mica, orange accent). Our own code; no AGPL code is copied.
+- **Design:** looks like Windows 11's own Settings app. Tokens in `ui/theme.rs`, one component per role in `ui/kit.rs`; screens hold no colors or sizes of their own. The rules are in "Design rules" below.
 - **RTL:** Arke's patched GPUI fixes glyph order. Our layout handles direction: `kit::row()` reverses in Hebrew, `t(he, en)` wraps Hebrew in RLE…PDF (an RTL base direction), and `TextInput` right-aligns and shifts indices.
 - **State:** a global `Store` entity (service, Status, Settings, toasts, dialog). Every pipe call runs on the background executor (`ui::call`), with polling every second.
-- **Development:** `RDPGUARD_NO_ELEVATE=1` at build time drops the admin requirement. `RDPGUARD_DEMO=1` runs against sample data. `RDPGUARD_PAGE=<page>` opens a given screen. `tools/screenshot.ps1` renders only the app window.
+- **Development:** `RDPGUARD_NO_ELEVATE=1` at build time drops the admin requirement. `RDPGUARD_DEMO=1` runs against sample data. `RDPGUARD_PAGE=<page>` opens a given screen. `RDPGUARD_DEMO_STATE=idle|scheduled|lockdown|exposed|noservice` picks the state of the home screen, `RDPGUARD_DEMO_BANNERS=1` and `RDPGUARD_DEMO_PENDING=1` show the message strips. `tools/screenshot.ps1` renders only the app window (`-Id`, `-Width`, `-Height`, taller than the screen works; `-Park` moves it off-screen, `-Keys "tab enter"` presses keys first). `tools/shoot-all.ps1 -OutDir <dir>` saves every page in both languages and themes from demo mode.
+
+## Design rules
+
+- **Building block:** the setting row (`kit::setting`): icon, name, one line about it, control at the end side. `.card()` frames it, `.link()` leads to a page, `.end()` is a row for `kit::stack` (several of one kind in one card). Pages are `kit::page` + `kit::groups` + `kit::group`.
+- **Color:** the accent means "you can act here"; green, amber and red mean a state. One filled accent button per page. Filled red only inside a confirmation dialog. A state also has a shape (`kit::status`), so it reads without color.
+- **Surfaces:** frame, page, card, popup. The frame is a flat color and the native title bar is painted to match (`theme::match_title_bar`). No Mica: it takes the wallpaper's hue.
+- **Type:** 12 / 14 / 20 / 28, regular and semibold. **Space:** 4 between cards, 8 from heading to card, 24 between groups. Content is at most 960 px wide.
+- **Controls:** one from several = `kit::combo`; on/off = `kit::toggle`, with the state in words; views of a page = `kit::tabs`. A table row has one visible action and the rest in `kit::more`. One Save per page, beside the title, lit only when something changed. Validation replaces the row's description (`.err`).
+- **Home:** answers "who can get in now?" in a sentence, read from the firewall rules and not from the last request. When the rules disagree it says so, never "closed".
+- **Copy:** the user's words (no scope names, no `x.x.x.x`), verbs on buttons, what will happen in descriptions, no em dashes.
+- **Contrast:** AA for all text on every surface, both themes; checked by `theme::tests::text_is_readable_in_both_themes`.
+
+### How to improve a design (the method)
+
+1. Photograph every screen, language and theme (`tools/shoot-all.ps1`) before touching anything.
+2. Diagnose from the pictures: a ranked table of what is seen, where, why it looks amateur, and the fix (`docs/design/diagnosis.md`).
+3. Mock up three directions that differ in kind, on the main screen with real data (`docs/design/directions/`). The owner picks.
+4. Tokens, then components, then one screen to a finished level. Only then the other screens, from existing components.
+5. Photograph again after every screen, also at the minimum width and with menus and dialogs open. Compare and fix.
+6. Contrast, keyboard, tests, clippy, "after" pictures, and the rules written down.
+
+The same method and design, for any project and stack, is written up in the skill `windows-native-design`.
 
 ## Data — `%ProgramData%\RdpGuard`
 
-`WhiteList.json`, `AlwaysOnList.json`, `Tasks.json`, `Settings.json`, `Bans.json`, `scope-state.json`,
+`WhiteList.json`, `AlwaysOnList.json`, `Tasks.json`, `Settings.json`, `Bans.json`, `scope-state.json`, `RemoteAccess.json`,
 `Logs\log_*.txt` (10 MB × 30), `service\rdpguard.exe`.
 
 ## Build
@@ -57,7 +82,40 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
-- **Keyboard operation** (2026-12-18): Tab / Shift+Tab walk every control (nav, then the sidebar theme switch, then the page; paint order). Enter / Space activate the focused control (GPUI's keyboard click on any `on_click`). Confirm dialogs: focus starts on Cancel, Tab cycles only between its two buttons, Enter confirms, Esc cancels, focus returns to the control that opened it; the veil now occludes the page. A keyboard-only focus ring in the accent (`focus_visible`): border + 1 px inset on outlined/transparent controls (`kit::ring`), a 2 px outer halo on filled buttons (`kit::ring_on_fill`); text fields turn their border accent on any focus. Central: `kit::tabbable` in `button`/`danger_outline`/`toggle`/`segmented`/nav plus the few page-local clickables, `kit::bind_keys` (actions `FocusNext`/`FocusPrev`/`DialogConfirm`/`DialogCancel`), and `Root` holds a resting focus handle so Tab always has a dispatch path.
+- **Launch fixes (2026-12-23)**:
+  - Fresh install: editing a list or the local range before any scope was applied opened RDP to the local network and the whitelist, with no time limit. `firewall::reapply_current` now does nothing until a scope exists, and `revert_for_shutdown` does not narrow rules RdpGuard never changed. Turning Remote Desktop on applies the default scope (`apply_after_enable`).
+  - Uninstall: the app said the firewall rules stay as they are, but stopping the service narrows RDP to the always-allowed list. The app and the Windows uninstaller now say so and warn about a lockout.
+  - `LICENSE` (MIT) added; the installer also installs it, with GPUI's Apache-2.0 license.
+- **README rewrite (2026-12-23)**: written by the rules of [readme-skill](https://github.com/Omer-Dahan/readme-skill), with every claim checked against the code. Pictures are in `docs/screenshots` (demo mode, `tools/shoot-all.ps1`). `cargo test --workspace` needs `RDPGUARD_NO_ELEVATE=1`, otherwise the UI crate's test exe asks for elevation (error 740).
+- **Scrolling fix, remote control page, mouse side buttons (2026-12-23)**: UI crate only.
+  - Scrolling: after clicking a control (e.g. "Check" at the bottom of the RDP page) the page could not be scrolled away from it. GPUI calls `on_focused_bounds` on every frame while a control has focus, so `kit::reveal` kept pulling the page back. It now acts once per focus move that asks for it (`kit::reveal_focus`: Tab / Shift+Tab, and a new row in the address lists). "Add address" also really focuses the new row now: `Root` used to take the focus back before the row was drawn.
+  - The "Remote computer" page is now "Remote control" (שליטה מרחוק), and the Telegram bot's settings moved to it from Settings (`ui/telegram.rs`), with their own Save. `SetSettings` takes the settings whole, so both pages read the current settings again before saving and replace only their own part.
+  - The mouse's back / forward buttons walk the visited pages (`History` in `ui/mod.rs`). Ignored while a dialog is open; cleared when switching to another computer.
+  - A button that leads to a specific setting on another page marks it: `kit::go(page, Some(Spot))`, and `kit::spot(Spot, el)` around the target. The target is scrolled into view and gets a faint accent ring and tint that fade out in 2.6 s. Targets: local range, automatic banning, whitelist, always-allowed, active bans. "Always allowed" on the home page now opens its own tab (it used to open the whitelist).
+- **Design upgrade (2026-12-22)**: every screen rebuilt in the look of Windows 11's Settings; pictures in `docs/design/before` and `docs/design/after`. UI crate only, `rdpguard-core` unchanged.
+  - Home opens with the state in a sentence and lists who can connect now, by name. The state comes from the rules (`home::actual`); a mix or missing rules read as "unclear".
+  - New components: icons, setting rows, drop-downs and "…" menus with keyboard control. The sidebar has icons and three groups. The theme switch moved from the sidebar to Settings > General.
+  - Only the most urgent message strip shows; the rest are folded.
+  - Fixed: Hebrew placeholders in the English UI (fixed before the language loaded); the title bar kept the system's theme instead of the app's; the page was cut at the bottom edge; ban reasons were in English; saving time limits was blocked when any one of them was set by Group Policy.
+  - Mica and `RDPGUARD_NO_MICA` removed.
+- **Polish of remote control and enforcement (2026-12-22)**:
+  - An SSH rule error no longer hides the log line and Telegram alert about changed RDP rules, and one RDP rule that refuses the repair no longer stops the others.
+  - sshd is set to start automatically only after it has started. Before, a failed start removed the firewall rules but left sshd to come up without them at the next boot.
+  - Password field: a click inside a masked non-ASCII letter no longer lands between its bytes, which could crash the UI.
+  - Remote page: a server without RdpGuard is now recognized also when its folder is missing, and a failed load no longer shows "Loading…" beside the error.
+- **Remote control mode (2026-12-21)**: the UI on one PC controls RdpGuard on a server over SSH, from the home network only. Outside the home, use the Telegram bot.
+  - Client (`remote.rs`, `ui/remote.rs`): runs Windows' `ssh.exe`, which starts `rdpguard.exe relay` on the server. Lines are `<id> <json>` both ways over one connection, so slow requests do not hold up others. `Store.link` is the computer every request goes to. `switch_link` bumps `Store.epoch`, which rebuilds all pages and drops late replies, so data of one computer is never shown or saved on the other. A lost connection shows the sign-in page and never falls back to this computer. The service is not needed on the controlling PC.
+  - Sign-in: user name + password (kept in memory only, handed to ssh through SSH_ASKPASS = this exe), or an SSH key when the password is empty. The user must be an administrator on the server. The first connection shows the server key's fingerprint, and a changed key gets a strong warning. The password is sent only to an approved key. Saved per user in `%LOCALAPPDATA%\RdpGuard`: `known_hosts`, `remote.json` (last host and user). The key is read with `ssh.exe`, because the `ssh-keyscan` in Windows fails against current servers.
+  - Server (`sshd.rs`): the switch on the "Remote control" page (or `rdpguard ssh on|off`) installs and starts Windows' OpenSSH Server. Two firewall rules limit it: an allow rule for the local network range plus IPv6 link-local, and a block rule for every other address, which wins over any other allow rule. They are written before sshd starts, and checked every 30 s. The range must be private. State: `RemoteAccess.json`. Turning it off stops sshd. Uninstalling the RdpGuard service leaves sshd and both rules as they are.
+  - In remote mode: the service install/update/uninstall controls and the legacy-service check are hidden (local only). On the Sessions page, View/Control and "Connect with RDP" target the server.
+  - Demo: `RDPGUARD_DEMO=1` connects to a relay child process with sample data, through the real connection code.
+  - Not verified: a sign-in to a real Windows OpenSSH Server, the capability install, and the two rules on a live firewall (need admin rights and a second computer). Verified: the relay under `cmd /c` as a GUI-subsystem exe, the ssh options, askpass with Windows' OpenSSH, reading a real server's key, and connect / switch / lost connection in demo mode.
+- **Core hardening (2026-12-21)**:
+  - Enforcement: `firewall::enforce`, run by `service::RuleGuard` every 30 s after a clean tick. It compares against the RemoteAddresses read back after our own write, since Windows rewrites them. A fix is logged each time and alerted on Telegram at most every 10 minutes. A failed write of ours is also retried here. Side effect: after a restart with a window scheduled for later, the steady scope is now restored at once instead of staying closed until that window.
+  - Lockdown: the intent is saved before the rules change, one refusing rule no longer stops the others, and tasks are canceled only after the lock attempt. An incomplete lockdown returns an error, sends an alert, shows in the status, and is retried by the enforcement. The handler holds `TICK`, so a leg that is just executing cannot lift it.
+  - IPv6 brute force: `validate::ban_target` gives the canonical ban (IPv4 address or IPv6 /64), used for detection, manual bans, unban and the block rule. The Security log cursor now advances past events that have no source address, which were read again on every scan.
+  - Not verified on a live machine: these paths need the service running as SYSTEM. Unit tests cover the logic, and that Windows accepts a mixed IPv4/IPv6 list on a detached rule.
+- **Keyboard operation** (2026-12-18): Tab / Shift+Tab walk every control (nav, then the page; paint order). Enter / Space activate the focused control (GPUI's keyboard click on any `on_click`). Confirm dialogs: focus starts on Cancel, Tab cycles only between its two buttons, Enter confirms, Esc cancels, focus returns to the control that opened it; the veil now occludes the page. A keyboard-only focus ring in the accent (`focus_visible`): border + 1 px inset on outlined/transparent controls (`kit::ring`), a 2 px outer halo on filled buttons (`kit::ring_on_fill`); text fields turn their border accent on any focus. Central: `kit::tabbable` in `button`/`danger_outline`/`toggle`/`segmented`/nav plus the few page-local clickables, `kit::bind_keys` (actions `FocusNext`/`FocusPrev`/`DialogConfirm`/`DialogCancel`), and `Root` holds a resting focus handle so Tab always has a dispatch path.
 - **Installer launch fix (2026-12-18)**: the "Launch RdpGuard" checkbox failed with error 740 ("requires elevation"). Inno runs `postinstall` entries as the original non-elevated user, and rdpguard.exe requires administrator rights. The entry now has `runascurrentuser`.
 - **RDP management, stages 2-4 (2026-12-18)**: Core `rdpextras` covers session limits (idle / disconnected / max length, `fInherit*`=0 on RDP-Tcp), end-on-limit, one session per user, max connections, shadow mode, device redirection (clipboard, drives, printers, audio, mic, COM on RDP-Tcp; PnP/USB via policy), start program (`InitialProgram`, an existing .exe only, confirm in the UI), hide last user name, UDP transport, AVC444, keep-alive. Group Policy values win and lock the field. Policy-only values RdpGuard writes are recorded in `OwnedPolicy.json`, so they are not mistaken for a GPO. These changes do not risk a lockout, so they apply directly with no revert window. `accounts`: account lockout policy (`NetUserModalsGet/Set` level 3; refused on a domain controller) and the Remote Desktop Users group, found by SID S-1-5-32-555 (the name is localized); a name to add is resolved first. `sessions::send_message` (WTSSendMessageW). `RestartRdp`. `licensing()` queries the WMI TerminalServices provider through PowerShell on demand (Server only). Helpers in `reg.rs`. IPC: `RdpExtras`, `SetRdpExtras`, `Lockout`, `SetLockout`, `RdpUsers`, `Add/RemoveRdpUser`, `SendMessage`, `RestartRdp`, `Licensing`. CLI: `rdp extras`, `rdp set <field> <value>`, `rdp restart`, `msg`, `lockout`, `rdpusers`, `licensing`. UI: the RDP page gains Sessions, Device redirection, Logon hardening and Performance/service cards (`ui/rdp_extras.rs`). The Sessions page gains a message box (one session or all), View/Control (mstsc /shadow, hidden for your own session) and a test session (mstsc /v:127.0.0.2:port, with a warning on non-server Windows).
 - **Audit follow-ups (2026-12-18)**: Telegram: in a group chat (negative id), the sender's user id must also be in `allowed_chat_ids` (`is_authorized(chat, sender, allowed)`); the refusal message names both ids. `/open all` already required `confirm`. Bans are capped at `MAX_BANS` = 1000 (`trim_bans` drops the oldest temporary bans first; permanent bans are kept), so the single block rule stays within Windows limits. The weak-security warning on the RDP page says that without NLA, brute-force blocking may miss the attacker IP. Local-range state detection matches whole entries in the forms Windows stores (`range_forms`: prefix as dotted mask, network address, single IP as host); before, it used a substring test. The pipe already handles each connection on its own thread, so a port change does not block status polling; no change made. Keyboard: Tab onto an off-screen control scrolls the page (`kit::reveal` via `on_focused_bounds` + per-page `ScrollHandle`; refresh deferred with `on_next_frame`). A dialog opened from another dialog's OK gets focus on Cancel again (`Store::dialog_seq`).

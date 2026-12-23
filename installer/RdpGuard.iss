@@ -40,6 +40,11 @@ ChangesEnvironment=yes
 Name: "hebrew"; MessagesFile: "compiler:Languages\Hebrew.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+; Stopping the service narrows RDP (firewall::revert_for_shutdown): say so before a remote user is locked out.
+hebrew.ConfirmUninstall=להסיר את %1?%n%nאחרי ההסרה רק כתובות ב"מורשים תמיד" יוכלו להתחבר ב-RDP. בנעילת חירום הגישה תישאר סגורה לכולם. אם התחברת מרחוק והכתובת שלך לא ברשימה, ייתכן שתינעל בחוץ.
+english.ConfirmUninstall=Remove %1?%n%nAfter the removal, only addresses in "Always allowed" can connect over RDP. In an emergency lockdown, access stays closed to everyone. If you are connected remotely and your address is not on the list, you may be locked out.
+
 [CustomMessages]
 hebrew.ServiceTask=התקן והפעל את שירות RdpGuard (מומלץ)
 english.ServiceTask=Install and start the RdpGuard service (recommended)
@@ -52,6 +57,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+; GPUI is linked into the exe; Apache-2.0 asks for a copy of its license.
+Source: "..\third_party\gpui-pre\LICENSE-APACHE"; DestDir: "{app}"; DestName: "LICENSE-GPUI.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\RdpGuard"; Filename: "{app}\rdpguard.exe"

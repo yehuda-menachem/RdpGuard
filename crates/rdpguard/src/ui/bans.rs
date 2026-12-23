@@ -1,6 +1,6 @@
 //! Banned addresses: manual ban, the ban table with unban, reloaded every 10 seconds while shown.
 
-use super::kit::{self, Tone, Variant, row};
+use super::kit::{self, Icon, Tone, Variant, ltr, row};
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, theme as th, toast};
 use chrono::{DateTime, Local, Utc};
@@ -8,7 +8,7 @@ use gpui::{AnyElement, App, Context, Entity, KeyDownEvent, SharedString, WeakEnt
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::service::ServiceStatus;
 use rdpguard_core::model::Ban;
-use rdpguard_core::validate::is_valid_ipv4;
+use rdpguard_core::validate::ban_target;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_secs(10);
@@ -19,23 +19,37 @@ fn wrap(text: SharedString) -> gpui::Div {
     if is_rtl() { d.text_right() } else { d }
 }
 
-/// Keep an address left-to-right inside a Hebrew sentence (LRE ... PDF).
-fn ltr(s: &str) -> String {
-    format!("\u{202A}{s}\u{202C}")
-}
-
-/// A failure count in tabular figures, muted dash for zero (manual bans have none).
-fn count(n: u32) -> gpui::Div {
-    if n == 0 { div().text_color(th::subtle()).child("—") } else { kit::mono(n.to_string()).text_size(px(th::FS_14)) }
+/// The service words its reason in English: "7 failed logons in 10 min (last user: administrator)".
+/// The same facts in the UI's language; anything else is shown as it came.
+fn reason_text(r: &str) -> SharedString {
+    if r == "manual" {
+        return t("חסימה ידנית", "Banned by hand");
+    }
+    let parts = || {
+        let (n, rest) = r.split_once(" failed logons in ")?;
+        let (min, rest) = rest.split_once(" min")?;
+        let user = rest.trim().strip_prefix("(last user: ").and_then(|u| u.strip_suffix(')'));
+        Some((n.parse::<u32>().ok()?, min.parse::<u32>().ok()?, user))
+    };
+    match parts() {
+        Some((n, min, Some(user))) => t(
+            format!("{n} כניסות כושלות ב-{min} דקות, למשתמש {}", ltr(user)),
+            format!("{n} failed sign-ins in {min} minutes, as {user}"),
+        ),
+        Some((n, min, None)) => t(format!("{n} כניסות כושלות ב-{min} דקות"), format!("{n} failed sign-ins in {min} minutes")),
+        None => r.to_string().into(),
+    }
 }
 
 /// Why the typed address cannot be banned, or None when it can (or nothing is typed yet).
 fn ip_problem(ip: &str, list: Option<&Vec<Ban>>) -> Option<SharedString> {
     if ip.is_empty() {
-        None
-    } else if !is_valid_ipv4(ip) {
-        Some(t("כתובת IPv4 בודדת בלבד, למשל 203.0.113.7. טווחים ו-CIDR אינם נתמכים.", "A single IPv4 address only, e.g. 203.0.113.7. Ranges and CIDR are not accepted."))
-    } else if list.is_some_and(|l| l.iter().any(|b| b.ip == ip)) {
+        return None;
+    }
+    let Some(target) = ban_target(ip) else {
+        return Some(t("כתובת IPv4 או IPv6 בודדת בלבד, למשל 203.0.113.7. טווחים אינם נתמכים.", "A single IPv4 or IPv6 address only, e.g. 203.0.113.7. Ranges are not accepted."));
+    };
+    if list.is_some_and(|l| l.iter().any(|b| b.ip == target)) {
         Some(t("הכתובת הזו כבר חסומה.", "This address is already banned."))
     } else {
         None
@@ -86,10 +100,9 @@ impl Bans {
             }
         })
         .detach();
-        // A pattern, not a sample address (which reads as an already-filled value), and language-neutral
-        // because this view is built before the language setting arrives.
+        // Words, not a sample address, which would read as an already-filled value.
         let ip_in = cx.new(|cx| {
-            let mut i = TextInput::new("x.x.x.x", cx);
+            let mut i = TextInput::localized("כתובת IP", "IP address", cx);
             i.set_ltr(true);
             i
         });
@@ -147,6 +160,8 @@ impl Bans {
         if ip.is_empty() || ip_problem(&ip, self.list.as_ref()).is_some() {
             return;
         }
+        // Show what is really banned: an IPv6 address covers its whole /64.
+        let ip = ban_target(&ip).unwrap_or(ip);
         let this = cx.weak_entity();
         confirm(
             cx,
@@ -200,48 +215,35 @@ impl Bans {
         let problem = ip_problem(&ip, self.list.as_ref());
         let ready = !ip.is_empty() && problem.is_none();
         let input = div()
-            .w(px(240.))
-            .p(px(1.))
-            .rounded(px(th::R_8 + 2.))
-            .border_1()
-            .border_color(if problem.is_some() { th::danger() } else { gpui::transparent_black() })
+            .w(px(220.))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" {
                     this.submit(cx);
                 }
             }))
             .child(self.ip_in.clone());
-        let ban = kit::button("ban", t("חסום…", "Ban…"), Variant::Danger)
-            .when(!ready, |b| b.opacity(0.45).cursor_default())
+        let ban = kit::button("ban", t("חסום", "Ban"), Variant::Standard)
+            .when(!ready, kit::disabled)
             .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
-        let note = match problem {
-            Some(p) => kit::small(p).text_color(th::danger()),
-            None => kit::small(t("חסימה ידנית נשארת בתוקף עד שחרור ידני.", "A manual ban stays until you unban it.")),
-        };
-        kit::section(t("חסימה ידנית", "Ban an address"))
-            .child(row().gap(px(th::S_8)).items_center().child(input).child(ban))
-            .child(row().child(note))
+        kit::setting(t("חסימת כתובת", "Ban an address"))
+            .icon(Icon::Block)
+            .sub(t("בתוקף עד שתשחרר אותה ידנית", "Stays until you unban it"))
+            .err(problem)
+            .card(row().gap(px(th::S_8)).items_center().child(input).child(ban))
     }
 
     fn row_cells(b: &Ban, i: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let reason = match b.reason.as_str() {
-            "" => wrap("—".into()).text_color(th::subtle()),
-            // The service records manual bans with this fixed English word.
-            "manual" => wrap(t("חסימה ידנית", "Manual ban")).text_color(th::muted()),
-            r => wrap(r.to_string().into()),
-        };
-        let until: AnyElement = match b.until {
-            Some(u) => div().child(local(u)).into_any_element(),
-            None => kit::badge(t("לצמיתות", "Permanent"), Tone::Bad).into_any_element(),
+        let until = match b.until {
+            Some(u) => local(u).into(),
+            None => t("לתמיד", "For good"),
         };
         let weak = cx.weak_entity();
         let ip = b.ip.clone();
         vec![
-            kit::mono(b.ip.clone()).text_size(px(th::FS_14)).into_any_element(),
-            reason.into_any_element(),
-            count(b.failures).into_any_element(),
-            div().text_color(th::muted()).child(local(b.banned_at)).into_any_element(),
-            until,
+            kit::para(ltr(&b.ip)).text_color(th::ink()).into_any_element(),
+            wrap(reason_text(&b.reason)).into_any_element(),
+            kit::para(local(b.banned_at)).into_any_element(),
+            kit::para(until).into_any_element(),
             kit::button(("unban", i), t("שחרר", "Unban"), Variant::Subtle)
                 .on_click(move |_, _, cx| Self::unban(weak.clone(), ip.clone(), cx))
                 .into_any_element(),
@@ -252,72 +254,57 @@ impl Bans {
 impl Render for Bans {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bf_off = self.store.read(cx).settings.as_ref().is_some_and(|s| !s.brute_force.enabled);
-        let n = self.list.as_ref().map_or(0, Vec::len);
-        let content: AnyElement = match &self.list {
-            None if self.error.is_none() => kit::empty(t("טוען…", "Loading…")).into_any_element(),
+        let content = match &self.list {
+            None if self.error.is_none() => kit::card().child(kit::empty(t("טוען…", "Loading…"))),
             Some(list) if !list.is_empty() => {
                 let rows = list.iter().enumerate().map(|(i, b)| Self::row_cells(b, i, cx)).collect();
                 kit::table(
-                    vec![
-                        t("כתובת", "Address"),
-                        t("סיבה", "Reason"),
-                        t("כישלונות", "Failures"),
-                        t("נחסם", "Banned"),
-                        t("עד", "Until"),
-                        SharedString::default(),
-                    ],
-                    &[1.1, 2.4, 0.7, 0.9, 0.9, 0.6],
+                    vec![t("כתובת", "Address"), t("סיבה", "Reason"), t("נחסמה", "Banned"), t("עד", "Until"), SharedString::default()],
+                    &[1.3, 2.6, 0.9, 0.9, 0.7],
                     rows,
                 )
-                .into_any_element()
             }
-            _ => div()
-                .py(px(th::S_20))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(th::S_4))
-                .child(kit::strong(t("אין כתובות חסומות", "No banned addresses")))
-                .child(kit::small(if bf_off {
-                    t("ההגנה האוטומטית כבויה, לכן רק חסימות ידניות יופיעו כאן.", "Automatic protection is off, so only manual bans appear here.")
+            _ => kit::card().child(kit::empty_state(
+                Icon::Shield,
+                t("אין כתובות חסומות", "No banned addresses"),
+                if bf_off {
+                    t("החסימה האוטומטית כבויה, לכן יופיעו כאן רק חסימות ידניות.", "Automatic banning is off, so only bans made by hand appear here.")
                 } else {
-                    t("כתובות עם ניסיונות כניסה כושלים חוזרים ייחסמו ויופיעו כאן.", "Addresses with repeated failed logons are banned and listed here.")
-                }))
-                .into_any_element(),
+                    t("כתובת שנכשלת שוב ושוב בכניסה תיחסם ותופיע כאן.", "An address that keeps failing to sign in is banned and listed here.")
+                },
+            )),
         };
-        let list_card = kit::card()
-            .child(
-                row()
-                    .items_center()
-                    .gap(px(th::S_8))
-                    .child(kit::strong(t("חסימות פעילות", "Active bans")))
-                    .when(n > 0, |d| d.child(kit::badge(n.to_string(), Tone::Neutral))),
-            )
-            .child(content);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(th::S_16))
+        let body = kit::groups()
             .when(bf_off, |d| {
                 d.child(kit::banner(
-                    Tone::Accent,
-                    t("הגנת Brute-force כבויה", "Brute-force protection is off"),
+                    Tone::Warn,
+                    t("החסימה האוטומטית כבויה", "Automatic banning is off"),
                     Some(t(
-                        "ההגנה כבויה, ולכן כתובות לא ייחסמו אוטומטית. אפשר להפעיל אותה בהגדרות.",
-                        "It is off, so addresses are not banned automatically. Enable it in Settings.",
+                        "כתובות שמנסות לנחש סיסמאות לא ייחסמו.",
+                        "Addresses that try to guess passwords are not banned.",
                     )),
-                ))
+                )
+                .child(kit::button("bans-settings", t("הגדרות", "Settings"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Settings, Some(kit::Spot::BruteForce), cx))))
             })
             .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת החסימות נכשלה", "Could not load bans"), Some(e))))
             .child(self.ban_form(cx))
-            .child(list_card);
-        kit::page("bans", t("כתובות חסומות", "Banned addresses"), None, body)
+            .child(kit::group(t("חסימות פעילות", "Active bans")).child(kit::spot(kit::Spot::ActiveBans, content)));
+        kit::page("bans", t("חסימות", "Bans"), None, body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasons_are_reworded_only_when_understood() {
+        super::super::set_hebrew(false);
+        assert_eq!(reason_text("7 failed logons in 10 min (last user: administrator)").as_ref(), "7 failed sign-ins in 10 minutes, as administrator");
+        assert_eq!(reason_text("7 failed logons in 10 min").as_ref(), "7 failed sign-ins in 10 minutes");
+        assert_eq!(reason_text("something else").as_ref(), "something else");
+        super::super::set_hebrew(true);
+    }
 
     #[test]
     fn ip_problem_flags_bad_and_duplicate_addresses() {
@@ -327,5 +314,6 @@ mod tests {
         assert!(ip_problem("10.0.0.0/24", None).is_some());
         assert!(ip_problem("45.143.200.17", Some(&banned)).is_some(), "already banned");
         assert!(ip_problem("203.0.113.7", Some(&banned)).is_none());
+        assert!(ip_problem("2001:db8::1", Some(&banned)).is_none());
     }
 }

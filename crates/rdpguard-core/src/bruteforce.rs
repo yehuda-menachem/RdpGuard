@@ -16,6 +16,7 @@ use windows::Win32::System::EventLog::{
 pub struct FailedLogon {
     pub record_id: u64,
     pub time: DateTime<Utc>,
+    /// `validate::ban_target` form: an IPv4 address or an IPv6 /64.
     pub ip: String,
     pub user: String,
 }
@@ -137,17 +138,10 @@ fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// Source IPv4 from the event's IpAddress field, or None if it isn't a real IPv4.
-fn normalize_ip(raw: &str) -> Option<String> {
-    let ip = raw.trim();
-    let ip = ip.strip_prefix("::ffff:").or_else(|| ip.strip_prefix("::FFFF:")).unwrap_or(ip);
-    (!ip.is_empty() && ip != "-" && crate::validate::is_valid_ipv4(ip)).then(|| ip.to_string())
-}
-
-/// Parse one 4625 event XML. None when the record id is missing or the source isn't a usable IPv4.
+/// Parse one 4625 event XML. None when the record id is missing or there is no source address.
 fn parse_failed_logon(xml: &str) -> Option<FailedLogon> {
     let record_id = record_id(xml)?;
-    let ip = normalize_ip(&data_value(xml, "IpAddress").unwrap_or_default())?;
+    let ip = crate::validate::ban_target(&data_value(xml, "IpAddress")?)?;
     let time = time_created(xml).unwrap_or_else(|| {
         crate::warn!("4625 record {record_id}: unreadable TimeCreated, using now");
         Utc::now()
@@ -168,11 +162,13 @@ pub fn latest_record_id() -> Result<u64> {
     record_id(&xml).context("newest Security event has no EventRecordID")
 }
 
-/// 4625 events with record id > `last`, oldest first, only those with a real source IPv4.
-pub fn read_failed_logons_since(last: u64) -> Result<Vec<FailedLogon>> {
+/// 4625 events with record id > `last`, oldest first, only those with a source address. Also returns
+/// the newest record id seen, so events without an address are not read again on every scan.
+pub fn read_failed_logons_since(last: u64) -> Result<(Vec<FailedLogon>, u64)> {
     let xpath = format!("*[System[(EventID=4625) and (EventRecordID>{last})]]");
     let results = query(&xpath, EvtQueryForwardDirection.0)?;
     let mut out = Vec::new();
+    let mut newest = last;
     loop {
         let batch = next_batch(&results, BATCH)?;
         if batch.is_empty() {
@@ -180,12 +176,15 @@ pub fn read_failed_logons_since(last: u64) -> Result<Vec<FailedLogon>> {
         }
         for event in &batch {
             match render_xml(event) {
-                Ok(xml) => out.extend(parse_failed_logon(&xml)),
+                Ok(xml) => {
+                    newest = newest.max(record_id(&xml).unwrap_or(0));
+                    out.extend(parse_failed_logon(&xml));
+                }
                 Err(e) => crate::warn!("skipping unreadable 4625 event: {e:#}"),
             }
         }
     }
-    Ok(out)
+    Ok((out, newest))
 }
 
 /// Make sure "Audit Logon: Failure" is on, otherwise 4625 is never written.
@@ -275,12 +274,18 @@ mod tests {
 
     #[test]
     fn skips_missing_or_bad_ip() {
-        for ip in ["-", "", "fe80::1", "::1", "10.0.0"] {
+        for ip in ["-", "", "10.0.0"] {
             let xml = SAMPLE.replace("203.0.113.45", ip);
             assert!(parse_failed_logon(&xml).is_none(), "ip {ip:?} should be skipped");
         }
         let self_closing = SAMPLE.replace("<Data Name='IpAddress'>203.0.113.45</Data>", "<Data Name='IpAddress'/>");
         assert!(parse_failed_logon(&self_closing).is_none());
+    }
+
+    #[test]
+    fn ipv6_source_counts_as_its_network() {
+        let xml = SAMPLE.replace("203.0.113.45", "2001:db8:1:2:aaaa::5");
+        assert_eq!(parse_failed_logon(&xml).expect("parsed").ip, "2001:db8:1:2::/64");
     }
 
     #[test]

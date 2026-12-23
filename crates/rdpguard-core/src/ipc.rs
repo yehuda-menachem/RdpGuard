@@ -48,6 +48,9 @@ pub enum Request {
     /// Restart Remote Desktop Services (drops current connections).
     RestartRdp,
     Licensing,
+    /// Remote control of this computer over SSH, from the home network.
+    RemoteAccess,
+    SetRemoteAccess(bool),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,23 +71,27 @@ pub enum Response {
     Lockout(crate::accounts::LockoutPolicy),
     RdpUsers(Vec<String>),
     Licensing(crate::rdpextras::Licensing),
+    RemoteAccess(crate::sshd::RemoteAccessView),
 }
 
 /// Send one request to the service and wait for its reply.
 pub fn call(req: &Request) -> Result<Response> {
+    Ok(serde_json::from_str(&exchange(&serde_json::to_string(req)?)?)?)
+}
+
+/// `call` on raw JSON lines, for the SSH relay.
+pub fn exchange(request: &str) -> Result<String> {
     use std::io::{BufRead, BufReader, Write};
     let mut pipe =
         open_pipe().context("RdpGuard service is not reachable (is it installed and running? run as Administrator)")?;
     verify_server(&pipe)?;
-    let mut line = serde_json::to_string(req)?;
-    line.push('\n');
-    pipe.write_all(line.as_bytes())?;
+    pipe.write_all(format!("{request}\n").as_bytes())?;
     let mut reply = String::new();
     BufReader::new(&mut pipe).read_line(&mut reply)?;
     if reply.is_empty() {
         bail!("service closed the pipe without replying");
     }
-    Ok(serde_json::from_str(&reply)?)
+    Ok(reply)
 }
 
 /// Open the service pipe. The server listens on one instance at a time, so a client that arrives

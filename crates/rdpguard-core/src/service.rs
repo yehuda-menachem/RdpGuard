@@ -105,6 +105,7 @@ fn serve() {
     std::thread::spawn(session_monitor);
 
     restore_on_startup();
+    let mut guard = RuleGuard::default();
     while !stopping() {
         if let Err(e) = crate::rdpconfig::revert_if_expired() {
             crate::error!("{e:#}");
@@ -116,14 +117,61 @@ fn serve() {
                 false
             }
         };
+        // Only after a clean tick: an overdue leg means the persisted scope is already stale.
+        if ok {
+            guard.check();
+        }
         // Back off harder on failure (e.g. no RDP rule) so a persistent error can't flood the log.
         nap(Duration::from_secs(if ok { 1 } else { 30 }));
     }
 
     crate::info!("Service stopping");
     match firewall::revert_for_shutdown() {
-        Ok(()) => crate::info!("Reverted RDP to the safe scope on stop"),
+        Ok(true) => crate::info!("Reverted RDP to the safe scope on stop"),
+        Ok(false) => crate::info!("No RDP scope was applied yet; the firewall rules are left as they are"),
         Err(e) => crate::error!("Failed to revert RDP to safe scope on stop: {e:#}"),
+    }
+}
+
+/// Watches for RDP rule changes made outside RdpGuard and undoes them.
+#[derive(Default)]
+struct RuleGuard {
+    checked: Option<std::time::Instant>,
+    alerted: Option<std::time::Instant>,
+    last_err: String,
+}
+
+impl RuleGuard {
+    const EVERY: Duration = Duration::from_secs(30);
+    /// Another tool may keep rewriting the rules; one alert per period is enough.
+    const ALERT_EVERY: Duration = Duration::from_secs(600);
+
+    fn check(&mut self) {
+        if self.checked.is_some_and(|t| t.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.checked = Some(std::time::Instant::now());
+        // Both run whatever the other one says; the first error is reported.
+        let ssh = crate::sshd::sync();
+        let rdp = firewall::enforce();
+        // Before the errors: an SSH problem must not hide a change of the RDP rules.
+        if matches!(rdp, Ok(true)) {
+            crate::warn!("The RDP firewall rules were changed outside RdpGuard; the current scope was put back");
+            if self.alerted.is_none_or(|t| t.elapsed() >= Self::ALERT_EVERY) {
+                self.alerted = Some(std::time::Instant::now());
+                telegram::alert("RdpGuard: the RDP firewall rules were changed outside RdpGuard and have been restored");
+            }
+        }
+        match rdp.and(ssh) {
+            Ok(()) => self.last_err.clear(),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg != self.last_err {
+                    crate::error!("Enforcing the firewall rules failed (retrying every {}s): {msg}", Self::EVERY.as_secs());
+                    self.last_err = msg;
+                }
+            }
+        }
     }
 }
 
@@ -215,9 +263,17 @@ fn handle_inner(req: Request) -> Result<Response> {
             Response::Ok
         }
         Request::Lockdown => {
-            store::cancel_all()?;
-            firewall::lockdown()?;
-            telegram::alert("RdpGuard: EMERGENCY LOCKDOWN — all RDP rules disabled");
+            // Keep the worker out: a leg it is just executing would lift the lockdown.
+            let _t = TICK.lock().unwrap_or_else(|e| e.into_inner());
+            // Lock first and whatever happens to the task file; cancel even if a rule refused.
+            let locked = firewall::lockdown();
+            let canceled = store::cancel_all();
+            telegram::alert(match &locked {
+                Ok(_) => "RdpGuard: EMERGENCY LOCKDOWN — all RDP rules disabled",
+                Err(_) => "RdpGuard: EMERGENCY LOCKDOWN is NOT complete — some RDP rules may still be open; retrying",
+            });
+            locked.context("The lockdown is not complete; the service keeps retrying")?;
+            canceled.context("RDP is locked down, but the scheduled tasks could not be canceled")?;
             Response::Ok
         }
         Request::ApplyDefaultNow => Response::ApplyDefault(apply_default_now()?),
@@ -287,6 +343,8 @@ fn handle_inner(req: Request) -> Result<Response> {
             Response::Ok
         }
         Request::Licensing => Response::Licensing(crate::rdpextras::licensing()),
+        Request::RemoteAccess => Response::RemoteAccess(crate::sshd::view()),
+        Request::SetRemoteAccess(on) => Response::RemoteAccess(crate::sshd::set(on)?),
         Request::ConfirmRdpConfig => {
             if !crate::rdpconfig::confirm()? {
                 bail!("No RDP settings change is waiting for confirmation.");
@@ -301,12 +359,17 @@ fn status() -> Status {
         Ok(s) => (s, None),
         Err(e) => (RdpState::default(), Some(format!("{e:#}"))),
     };
+    let lockdown = firewall::is_lockdown();
+    let error = error.or_else(|| {
+        (lockdown && rdp.is_role_active != Some(false))
+            .then(|| "The lockdown is not complete: some RDP rules are still enabled. Retrying.".into())
+    });
     let now = Utc::now();
     Status {
         version: crate::VERSION.into(),
         task: store::first_task(),
         rdp,
-        lockdown: firewall::is_lockdown(),
+        lockdown,
         default_scope: store::settings().default_state,
         active_bans: store::bans().iter().filter(|b| b.until.is_none_or(|u| u > now)).count(),
         error,
@@ -397,9 +460,16 @@ fn set_settings(mut s: Settings) -> Result<Option<ApplyDefaultOutcome>> {
         s.language = "he".into();
     }
     let old = store::settings();
+    let new_range = old.local_network_range != s.local_network_range;
+    if new_range && store::remote_access() {
+        crate::sshd::home_bounds(&s.local_network_range)?;
+    }
     store::set_settings(&s)?;
-    if old.local_network_range != s.local_network_range {
+    if new_range {
         reapply();
+        if let Err(e) = crate::sshd::sync() {
+            crate::warn!("{e:#}");
+        }
     }
     if s.brute_force.enabled && !old.brute_force.enabled {
         if let Err(e) = bruteforce::ensure_failure_auditing() {
@@ -468,10 +538,8 @@ fn is_protected(ip: &str) -> bool {
 }
 
 fn ban(ip: &str, reason: &str, failures: u32, minutes: Option<u32>) -> Result<()> {
-    let ip = ip.trim();
-    if !validate::is_valid_ipv4(ip) {
-        bail!("Invalid IPv4 address: {ip}");
-    }
+    let target = validate::ban_target(ip).ok_or_else(|| anyhow!("Invalid IP address: {}", ip.trim()))?;
+    let ip = target.as_str();
     if is_protected(ip) {
         bail!("{ip} is local or in a trusted list; not banning it.");
     }
@@ -498,7 +566,8 @@ fn unban(ip: &str) -> Result<()> {
     let _g = BANS.lock().unwrap_or_else(|e| e.into_inner());
     let mut bans = store::bans_checked()?;
     let before = bans.len();
-    bans.retain(|b| b.ip != ip.trim());
+    let target = validate::ban_target(ip).unwrap_or_else(|| ip.trim().into());
+    bans.retain(|b| b.ip != target);
     if bans.len() == before {
         bail!("{ip} is not banned.");
     }
@@ -561,10 +630,10 @@ fn bruteforce_loop() {
             }
         } else if let Some(last_id) = cursor.as_mut() {
             match bruteforce::read_failed_logons_since(*last_id) {
-                Ok(events) => {
+                Ok((events, newest)) => {
                     last_err.clear();
+                    *last_id = newest;
                     for ev in events {
-                        *last_id = (*last_id).max(ev.record_id);
                         if is_protected(&ev.ip) || store::bans().iter().any(|b| b.ip == ev.ip) {
                             continue;
                         }
@@ -715,8 +784,12 @@ fn manager(access: ServiceManagerAccess) -> Result<ServiceManager> {
 }
 
 pub fn query() -> ServiceStatus {
+    state_of(crate::SERVICE_NAME)
+}
+
+pub(crate) fn state_of(name: &str) -> ServiceStatus {
     let status = manager(ServiceManagerAccess::CONNECT)
-        .and_then(|m| Ok(m.open_service(crate::SERVICE_NAME, ServiceAccess::QUERY_STATUS)?))
+        .and_then(|m| Ok(m.open_service(name, ServiceAccess::QUERY_STATUS)?))
         .and_then(|s| Ok(s.query_status()?));
     match status {
         Ok(s) => match s.current_state {
@@ -911,7 +984,8 @@ pub fn binary_outdated() -> bool {
     }
 }
 
-/// Stop and delete the service and remove the brute-force block rule. User data is kept.
+/// Stop and delete the service and remove the brute-force block rule. User data is kept. The stop
+/// narrows RDP to the always-on list (`firewall::revert_for_shutdown`), and it stays that way.
 pub fn uninstall() -> Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
     let s = mgr.open_service(

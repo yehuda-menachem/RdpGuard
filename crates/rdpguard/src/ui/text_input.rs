@@ -40,7 +40,8 @@ actions!(
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
-    placeholder: SharedString,
+    /// Hebrew and English: picked when drawn, so it follows a language switch.
+    placeholder: [SharedString; 2],
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -51,6 +52,8 @@ pub struct TextInput {
     last_shift: Pixels,
     /// Always left-to-right (lists of numbers, tokens), whatever the UI language.
     force_ltr: bool,
+    /// A password: painted as asterisks and never copied.
+    masked: bool,
 }
 
 /// RIGHT-TO-LEFT EMBEDDING / POP DIRECTIONAL FORMATTING: give the line an RTL base direction.
@@ -62,7 +65,7 @@ impl TextInput {
         TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
-            placeholder: placeholder.to_string().into(),
+            placeholder: [placeholder.to_string().into(), placeholder.to_string().into()],
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -71,12 +74,22 @@ impl TextInput {
             is_selecting: false,
             last_shift: px(0.),
             force_ltr: false,
+            masked: false,
         }
+    }
+
+    /// `new` with a placeholder per language.
+    pub fn localized(he: &str, en: &str, cx: &mut Context<Self>) -> Self {
+        TextInput { placeholder: [he.to_string().into(), en.to_string().into()], ..Self::new("", cx) }
     }
 
     /// Keep this input left-to-right even in Hebrew (e.g. "123, 456" or a bot token).
     pub fn set_ltr(&mut self, ltr: bool) {
         self.force_ltr = ltr;
+    }
+
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
     }
 
     fn is_rtl(&self) -> bool {
@@ -208,14 +221,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -254,9 +267,9 @@ impl TextInput {
             return self.content.len();
         }
         let off = self.display_offset();
-        line.closest_index_for_x(position.x - bounds.left() - self.last_shift)
-            .saturating_sub(off)
-            .min(self.content.len())
+        let index = line.closest_index_for_x(position.x - bounds.left() - self.last_shift).saturating_sub(off);
+        // A masked Hebrew letter is two asterisks: a click between them is not a character boundary.
+        self.content.floor_char_boundary(index)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -560,13 +573,14 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
+        // One asterisk per byte, so every byte offset (cursor, selection, clicks) stays valid.
+        let content: SharedString = if input.masked { "*".repeat(input.content.len()).into() } else { input.content.clone() };
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), crate::ui::theme::subtle())
+            (input.placeholder[!crate::ui::is_rtl() as usize].clone(), crate::ui::theme::subtle())
         } else {
             (content, style.color)
         };
@@ -639,7 +653,7 @@ impl Element for TextElement {
                         let b = left + line.x_for_index(selected_range.end + off);
                         Bounds::from_corners(point(a.min(b), bounds.top()), point(a.max(b), bounds.bottom()))
                     },
-                    crate::ui::theme::signal_wash(),
+                    crate::ui::theme::tint(crate::ui::theme::signal(), 0.25),
                 )),
                 None,
             )
@@ -728,12 +742,12 @@ impl Render for TextInput {
             .line_height(px(20.))
             .child(
                 div()
-                    .h(px(34.))
+                    .h(px(32.))
                     .w_full()
                     .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .bg(crate::ui::theme::wash())
+                    .py(px(5.))
+                    .rounded(px(crate::ui::theme::R_CTL))
+                    .bg(crate::ui::theme::ground())
                     .border_1()
                     .border_color(if focused { crate::ui::theme::signal() } else { crate::ui::theme::line_strong() })
                     .text_color(crate::ui::theme::ink())

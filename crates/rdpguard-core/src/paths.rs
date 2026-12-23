@@ -35,6 +35,10 @@ pub fn scope_state() -> PathBuf {
 pub fn owned_policy() -> PathBuf {
     root().join("OwnedPolicy.json")
 }
+/// `true` while remote control over SSH is on.
+pub fn remote_access() -> PathBuf {
+    root().join("RemoteAccess.json")
+}
 pub fn rdp_pending() -> PathBuf {
     root().join("RdpPending.json")
 }

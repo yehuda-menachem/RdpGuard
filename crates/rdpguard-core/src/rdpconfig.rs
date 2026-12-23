@@ -209,7 +209,7 @@ fn write(new: &RdpConfig, cur: &RdpConfig) -> Result<()> {
     }
     if new.enabled && !cur.enabled {
         // Turning RDP on: make sure the rules carry the current scope.
-        if let Err(e) = crate::firewall::reapply_current() {
+        if let Err(e) = crate::firewall::apply_after_enable() {
             crate::warn!("Re-applying the RDP scope after enabling Remote Desktop failed: {e:#}");
         }
     }

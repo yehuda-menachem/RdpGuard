@@ -1,4 +1,4 @@
-//! Native GPUI desktop UI. Design language after Arke (tokens in `theme`), our own code.
+//! Native GPUI desktop UI. Looks like Windows 11's own Settings app (tokens in `theme`, pieces in `kit`).
 //!
 //! - `Store` (one global entity) holds what every screen shares: service state, the last Status,
 //!   Settings, language, toasts and the open dialog. Screens observe it.
@@ -20,17 +20,23 @@ mod lists;
 mod logs;
 mod rdp;
 mod rdp_extras;
+mod remote;
 mod sessions;
 mod settings;
+mod telegram;
 mod tray;
 
+use kit::Icon;
+
 use gpui::{
-    AnyView, App, Bounds, Context, Entity, FocusHandle, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    AnyView, App, Bounds, Context, Div, Entity, FocusHandle, Global, MouseButton, NavigationDirection, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::{Settings, Status};
+use rdpguard_core::remote::Conn;
 use rdpguard_core::service::ServiceStatus;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -63,6 +69,7 @@ pub enum Page {
     Settings,
     Diagnostics,
     Logs,
+    Remote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,7 +99,15 @@ pub struct Dialog {
 }
 
 pub struct Store {
+    /// The server every page works on; None = this computer. A lost connection stays here (not
+    /// `alive`), so requests fail instead of quietly going to this computer.
+    pub link: Option<Arc<Conn>>,
+    /// Bumped by `switch_link`: replies from the previous computer are dropped.
+    pub epoch: u64,
+    /// Status reads in flight.
+    pub refreshing: u32,
     pub page: Page,
+    pub history: History,
     pub service: ServiceStatus,
     pub status: Option<Status>,
     /// Last Status request error (service unreachable, …).
@@ -108,6 +123,48 @@ pub struct Store {
     pub updating: bool,
     /// Installed services of RdpGuard's predecessors (see `service::legacy_services`).
     pub legacy: Vec<String>,
+}
+
+/// The pages behind and ahead of the current one, for the mouse's side buttons.
+#[derive(Default)]
+pub struct History {
+    back: Vec<Page>,
+    forward: Vec<Page>,
+}
+
+impl History {
+    /// Moving from `from` to `to` by a link or the sidebar.
+    fn visit(&mut self, from: Page, to: Page) {
+        if from != to {
+            self.back.push(from);
+            self.forward.clear();
+        }
+    }
+
+    /// The page one step away from `current`, if there is one.
+    fn step(&mut self, dir: NavigationDirection, current: Page) -> Option<Page> {
+        let (from, to) = match dir {
+            NavigationDirection::Back => (&mut self.back, &mut self.forward),
+            NavigationDirection::Forward => (&mut self.forward, &mut self.back),
+        };
+        let page = from.pop()?;
+        to.push(current);
+        Some(page)
+    }
+}
+
+/// A side button of the mouse. An open dialog is answered first, so it stays put.
+fn navigate(dir: NavigationDirection, cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        if s.dialog.is_none()
+            && let Some(page) = s.history.step(dir, s.page)
+        {
+            kit::close_menu();
+            kit::clear_spot();
+            s.page = page;
+            cx.notify();
+        }
+    });
 }
 
 impl Store {
@@ -147,14 +204,18 @@ pub fn confirm(
 }
 
 /// Run one request on the background executor; `done` gets the reply on the UI thread.
-/// `Response::Error` arrives as `Err`.
+/// `Response::Error` arrives as `Err`. The request goes to the computer that is current now; if that
+/// changes before the reply, `done` never runs.
 pub fn call(cx: &mut App, req: Request, done: impl FnOnce(Result<Response, String>, &mut App) + 'static) {
     let bg = cx.background_executor().clone();
     let cmd = errlog::cmd_name(&req);
+    let (link, epoch) = { let s = store(cx).read(cx); (s.link.clone(), s.epoch) };
     cx.spawn(async move |cx| {
         let r = bg
             .spawn(async move {
-                let r = if demo::enabled() {
+                let r = if let Some(l) = link {
+                    l.call(&req).map_err(|e| format!("{e:#}"))
+                } else if demo::enabled() {
                     demo::handle(req)
                 } else {
                     rdpguard_core::ipc::call_ok(&req).map_err(|e| format!("{e:#}"))
@@ -165,7 +226,11 @@ pub fn call(cx: &mut App, req: Request, done: impl FnOnce(Result<Response, Strin
                 r
             })
             .await;
-        cx.update(|cx| done(r, cx));
+        cx.update(|cx| {
+            if store(cx).read(cx).epoch == epoch {
+                done(r, cx)
+            }
+        });
     })
     .detach();
 }
@@ -181,8 +246,47 @@ pub fn act(cx: &mut App, req: Request, ok_text: SharedString) {
     });
 }
 
+/// Point the whole UI at another computer (None = this one).
+pub fn switch_link(link: Option<Arc<Conn>>, cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        if let Some(old) = std::mem::replace(&mut s.link, link) {
+            old.close();
+        }
+        s.epoch += 1;
+        s.page = Page::Home;
+        s.history = History::default();
+        s.service = if s.link.is_some() { ServiceStatus::Running } else { ServiceStatus::NotInstalled };
+        s.status = None;
+        s.status_error = None;
+        s.settings = None;
+        s.dialog = None;
+        s.service_outdated = false;
+        s.legacy.clear();
+        cx.notify();
+    });
+    load_settings(cx);
+    check_service_binary(cx);
+    refresh(cx);
+}
+
+/// `rdpguard.exe relay`: the server side of a remote connection.
+pub fn relay() -> anyhow::Result<()> {
+    if demo::enabled() {
+        return rdpguard_core::remote::relay(std::io::stdin().lock(), std::io::stdout(), |json| {
+            let r = demo::handle(serde_json::from_str(json)?).unwrap_or_else(Response::Error);
+            Ok(serde_json::to_string(&r)?)
+        });
+    }
+    rdpguard_core::remote::relay_stdio()
+}
+
 /// Off the UI thread: is the installed service binary this build, and is a legacy service installed?
 pub fn check_service_binary(cx: &mut App) {
+    // These are about services on this computer.
+    if store(cx).read(cx).link.is_some() {
+        return;
+    }
+    let epoch = store(cx).read(cx).epoch;
     if demo::enabled() {
         // RDPGUARD_DEMO_BANNERS=1 shows both service banners, for layout checks.
         if std::env::var_os("RDPGUARD_DEMO_BANNERS").is_some() {
@@ -199,6 +303,9 @@ pub fn check_service_binary(cx: &mut App) {
             .spawn(async { (rdpguard_core::service::binary_outdated(), rdpguard_core::service::legacy_services()) })
             .await;
         cx.update(|cx| store(cx).update(cx, |s, cx| {
+            if s.epoch != epoch {
+                return;
+            }
             s.service_outdated = outdated;
             s.legacy = legacy;
             cx.notify();
@@ -278,10 +385,23 @@ fn update_service(cx: &mut App) {
 /// Re-read service state + Status now (the poll loop also does it every second).
 pub fn refresh(cx: &mut App) {
     let bg = cx.background_executor().clone();
+    let (link, epoch) = store(cx).update(cx, |s, _| {
+        s.refreshing += 1;
+        (s.link.clone(), s.epoch)
+    });
     cx.spawn(async move |cx| {
         let (service, status) = bg
             .spawn(async move {
+                if let Some(l) = link {
+                    let status = l.call(&Request::Status);
+                    // A dead link shows the sign-in page, never this computer's data.
+                    let service = if l.alive() { ServiceStatus::Running } else { ServiceStatus::Other("disconnected".into()) };
+                    return (service, l.alive().then_some(status));
+                }
                 if demo::enabled() {
+                    if std::env::var("RDPGUARD_DEMO_STATE").as_deref() == Ok("noservice") {
+                        return (ServiceStatus::NotInstalled, None);
+                    }
                     return (ServiceStatus::Running, Some(demo::handle(Request::Status).map_err(anyhow::Error::msg)));
                 }
                 let service = rdpguard_core::service::query();
@@ -291,6 +411,10 @@ pub fn refresh(cx: &mut App) {
             .await;
         cx.update(|cx| {
             store(cx).update(cx, |s, cx| {
+                s.refreshing -= 1;
+                if s.epoch != epoch {
+                    return;
+                }
                 s.service = service;
                 match status {
                     Some(Ok(Response::Status(st))) => {
@@ -340,7 +464,10 @@ struct Root {
     settings: Entity<settings::SettingsPage>,
     diag: Entity<diag::Diag>,
     logs: Entity<logs::Logs>,
+    remote: Entity<remote::Remote>,
     gate: Entity<gate::Gate>,
+    /// `Store::epoch` the pages were built for.
+    epoch: u64,
     /// The root's own focus (not a tab stop): where keyboard focus rests when no control has it, so
     /// Tab / Shift+Tab always have a dispatch path.
     focus: FocusHandle,
@@ -350,12 +477,31 @@ struct Root {
     dialog_open: bool,
     dialog_seq: u64,
     focus_before_dialog: Option<FocusHandle>,
+    /// Show every message strip, not only the most pressing one.
+    bars_open: bool,
 }
 
 impl Root {
     fn new(cx: &mut Context<Self>) -> Self {
         let store = store(cx);
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this, store, cx| {
+            // Another computer: fresh pages, so nothing loaded from the last one can be shown or saved.
+            let epoch = store.read(cx).epoch;
+            if this.epoch != epoch {
+                this.epoch = epoch;
+                this.home = cx.new(home::Home::new);
+                this.lists = cx.new(lists::Lists::new);
+                this.sessions = cx.new(sessions::Sessions::new);
+                this.rdp = cx.new(rdp::Rdp::new);
+                this.bans = cx.new(bans::Bans::new);
+                this.settings = cx.new(settings::SettingsPage::new);
+                this.diag = cx.new(diag::Diag::new);
+                this.logs = cx.new(logs::Logs::new);
+                this.remote = cx.new(remote::Remote::new);
+            }
+            cx.notify();
+        })
+        .detach();
         Root {
             home: cx.new(home::Home::new),
             lists: cx.new(lists::Lists::new),
@@ -365,13 +511,16 @@ impl Root {
             settings: cx.new(settings::SettingsPage::new),
             diag: cx.new(diag::Diag::new),
             logs: cx.new(logs::Logs::new),
+            remote: cx.new(remote::Remote::new),
             gate: cx.new(gate::Gate::new),
+            epoch: 0,
             focus: cx.focus_handle(),
             dlg_ok: cx.focus_handle().tab_stop(true),
             dlg_cancel: cx.focus_handle().tab_stop(true),
             dialog_open: false,
             dialog_seq: 0,
             focus_before_dialog: None,
+            bars_open: false,
             store,
         }
     }
@@ -386,25 +535,39 @@ impl Root {
             Page::Settings => self.settings.clone().into(),
             Page::Diagnostics => self.diag.clone().into(),
             Page::Logs => self.logs.clone().into(),
+            Page::Remote => self.remote.clone().into(),
         }
     }
 }
 
-pub fn nav_items() -> [(Page, SharedString); 8] {
+/// The sidebar: who gets in, the server itself, the program. Page titles repeat these names.
+pub fn nav_groups() -> [Vec<(Page, Icon, SharedString)>; 3] {
     [
-        (Page::Home, t("ראשי", "Home")),
-        (Page::Lists, t("רשימות", "Lists")),
-        (Page::Sessions, t("סשנים", "Sessions")),
-        (Page::Rdp, t("שרת RDP", "RDP server")),
-        (Page::Bans, t("חסימות", "Bans")),
-        (Page::Settings, t("הגדרות", "Settings")),
-        (Page::Diagnostics, t("דיאגנוסטיקה", "Diagnostics")),
-        (Page::Logs, t("יומנים", "Logs")),
+        vec![
+            (Page::Home, Icon::Home, t("ראשי", "Home")),
+            (Page::Lists, Icon::List, t("כתובות מורשות", "Allowed addresses")),
+            (Page::Bans, Icon::Block, t("חסימות", "Bans")),
+            (Page::Sessions, Icon::People, t("מחוברים", "Signed in")),
+        ],
+        vec![(Page::Rdp, Icon::Server, t("שרת RDP", "RDP server")), (Page::Remote, Icon::Monitor, t("שליטה מרחוק", "Remote control"))],
+        vec![
+            (Page::Settings, Icon::Sliders, t("הגדרות", "Settings")),
+            (Page::Diagnostics, Icon::Pulse, t("בדיקת תקינות", "Health check")),
+            (Page::Logs, Icon::Page, t("יומנים", "Logs")),
+        ],
     ]
+}
+
+/// This computer's name, as the sidebar shows it.
+pub fn computer_name() -> String {
+    if demo::enabled() { "HOME-SERVER".into() } else { std::env::var("COMPUTERNAME").unwrap_or_default() }
 }
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(h) = tray::hwnd(window) {
+            theme::match_title_bar(h);
+        }
         // Focus on nothing, or on a control that is gone (a removed row, the other page): rest on the root.
         // Checked first: it reads the last frame, where a just-focused dialog button is not drawn yet.
         if !self.focus.contains_focused(window, cx) {
@@ -418,6 +581,7 @@ impl Render for Root {
                 self.focus_before_dialog = window.focused(cx);
             }
             if open {
+                kit::close_menu();
                 window.focus(&self.dlg_cancel, cx);
             } else if let Some(h) = self.focus_before_dialog.take() {
                 window.focus(&h, cx);
@@ -427,14 +591,28 @@ impl Render for Root {
         }
         let s = self.store.read(cx);
         let running = s.service == ServiceStatus::Running;
-        let page = s.page;
+        // A lost connection shows the sign-in page instead of the gate, which installs services here.
+        let page = if !running && s.link.is_some() { Page::Remote } else { s.page };
+        let link_bar = s.link.as_ref().filter(|l| l.alive()).map(|l| {
+            let version = (l.version != rdpguard_core::VERSION).then(|| {
+                t(
+                    format!("בשרת מותקנת גרסה {}, וכאן {}. מומלץ לעדכן לאותה גרסה.", l.version, rdpguard_core::VERSION),
+                    format!("The server runs version {}, this program is {}. Update them to the same version.", l.version, rdpguard_core::VERSION),
+                )
+            });
+            kit::banner(
+                    kit::Tone::Accent,
+                    t(format!("שולטים עכשיו במחשב \u{202A}{}\u{202C}", l.computer), format!("You are controlling {}", l.computer)),
+                    version,
+                )
+                .child(kit::button("link-end", t("חזור למחשב הזה", "Back to this computer"), kit::Variant::Standard).on_click(|_, _, cx| switch_link(None, cx)))
+        });
         let bans = s.status.as_ref().map(|st| st.active_bans).unwrap_or(0);
         let toasts = kit::toasts(s);
         let dialog = kit::dialog(s, &self.dlg_ok, &self.dlg_cancel);
-        let body: AnyView = if running { self.page_view(page) } else { self.gate.clone().into() };
+        let body: AnyView = if running || page == Page::Remote { self.page_view(page) } else { self.gate.clone().into() };
         let legacy_bar = (!s.legacy.is_empty()).then(|| {
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Bad,
                     t(
                         format!("שירות ישן מותקן: {}", s.legacy.join(", ")),
@@ -445,13 +623,11 @@ impl Render for Root {
                         "The RdpWatcher service rewrites the same RDP firewall rules and overrides RdpGuard. Removing it is recommended.",
                     )),
                 )
-                .child(div().flex_none().child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Danger).on_click(|_, _, cx| remove_legacy(cx)))),
-            )
+                .child(kit::button("legacy-remove", t("הסר את השירות הישן", "Remove the old service"), kit::Variant::Standard).on_click(|_, _, cx| remove_legacy(cx)))
         });
         let pending_bar = s.status.as_ref().and_then(|st| st.rdp_pending_until).filter(|_| running).map(|until| {
             let at = until.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Warn,
                     t("שינוי בהגדרות ה-RDP ממתין לאישור", "An RDP settings change is waiting for confirmation"),
                     Some(t(
@@ -459,7 +635,7 @@ impl Render for Root {
                         format!("Unless you confirm by {at}, the previous settings come back on their own. Confirm only after checking you can connect."),
                     )),
                 )
-                .child(div().flex_none().child(kit::button("rdp-confirm", t("אשר את השינוי", "Confirm the change"), kit::Variant::Primary).on_click(|_, _, cx| {
+                .child(kit::button("rdp-confirm", t("אשר את השינוי", "Confirm the change"), kit::Variant::Standard).on_click(|_, _, cx| {
                     call(cx, Request::ConfirmRdpConfig, |r, cx| {
                         match r {
                             Ok(_) => toast(cx, t("ההגדרות נשמרו.", "Settings kept."), ToastKind::Ok),
@@ -467,13 +643,11 @@ impl Render for Root {
                         }
                         refresh(cx);
                     });
-                }))),
-            )
+                }))
         });
         let update_bar = (running && s.service_outdated).then(|| {
             let label = if s.updating { t("מעדכן…", "Updating…") } else { t("עדכן את השירות", "Update the service") };
-            div().p(px(theme::S_16)).pb(px(0.)).child(
-                kit::banner(
+            kit::banner(
                     kit::Tone::Warn,
                     t("השירות רץ בגרסה אחרת", "The service runs a different build"),
                     Some(t(
@@ -487,14 +661,47 @@ impl Render for Root {
                         .items_center()
                         .gap(px(theme::S_8))
                         .children(s.updating.then(|| kit::busy_dot("svc-update-busy", theme::signal())))
-                        .child(kit::button("svc-update", label, kit::Variant::Primary).on_click(|_, _, cx| update_service(cx))),
-                ),
+                        .child(kit::button("svc-update", label, kit::Variant::Standard).on_click(|_, _, cx| update_service(cx))),
+                )
+        });
+        // Most pressing first: the confirmation runs out in minutes, the others can wait folded.
+        let mut bars: Vec<Div> = [pending_bar, legacy_bar, update_bar].into_iter().flatten().collect();
+        let hidden = bars.len().saturating_sub(1);
+        if !self.bars_open {
+            bars.truncate(1);
+        }
+        let fold = (hidden > 0).then(|| {
+            let label = match (self.bars_open, hidden) {
+                (true, _) => t("הצג פחות", "Show less"),
+                (false, 1) => t("עוד הודעה אחת", "1 more message"),
+                (false, n) => t(format!("עוד {n} הודעות"), format!("{n} more messages")),
+            };
+            kit::row().child(kit::button("bars-fold", label, kit::Variant::Subtle).on_click(cx.listener(|this, _, _, cx| {
+                this.bars_open = !this.bars_open;
+                cx.notify();
+            })))
+        });
+        let strips: Vec<Div> = link_bar.into_iter().chain(bars).chain(fold).collect();
+        let strips = (!strips.is_empty()).then(|| {
+            div().px(px(theme::S_36)).pt(px(theme::S_16)).child(
+                div().w_full().max_w(px(theme::PAGE_W)).mx_auto().flex().flex_col().gap(px(theme::S_4)).children(strips),
             )
         });
         div()
             .track_focus(&self.focus)
-            .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
+            // The mouse's side buttons act on release, as in browsers.
+            .on_mouse_up(MouseButton::Navigate(NavigationDirection::Back), |_, _, cx| navigate(NavigationDirection::Back, cx))
+            .on_mouse_up(MouseButton::Navigate(NavigationDirection::Forward), |_, _, cx| navigate(NavigationDirection::Forward, cx))
+            .on_action(|_: &kit::FocusNext, window, cx| {
+                kit::close_menu();
+                kit::reveal_focus();
+                window.focus_next(cx)
+            })
+            .on_action(|_: &kit::FocusPrev, window, cx| {
+                kit::close_menu();
+                kit::reveal_focus();
+                window.focus_prev(cx)
+            })
             .size_full()
             .relative()
             .bg(theme::frame())
@@ -507,20 +714,19 @@ impl Render for Root {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.))
                             .h_full()
-                            .m(px(theme::S_8))
-                            .when(is_rtl(), |d| d.ml(px(theme::S_8)).mr(px(0.)))
-                            .when(!is_rtl(), |d| d.mr(px(theme::S_8)).ml(px(0.)))
-                            .rounded(px(theme::R_12))
+                            // The page fills to the window's edges; one rounded corner where it meets the
+                            // title bar and the sidebar.
+                            .when(is_rtl(), |d| d.rounded_tr(px(theme::R_POP)).border_r_1())
+                            .when(!is_rtl(), |d| d.rounded_tl(px(theme::R_POP)).border_l_1())
                             .bg(theme::ground())
-                            .border_1()
+                            .border_t_1()
                             .border_color(theme::line())
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .children(legacy_bar)
-                            .children(update_bar)
-                            .children(pending_bar)
+                            .children(strips)
                             // A new page (or the gate) eases in, so the switch reads as a switch.
                             .child(kit::enter(
                                 SharedString::from(format!("page-{page:?}-{running}")),
@@ -548,10 +754,15 @@ pub fn run() {
             "settings" => Page::Settings,
             "diag" => Page::Diagnostics,
             "logs" => Page::Logs,
+            "remote" => Page::Remote,
             _ => Page::Home,
         };
         let store = cx.new(|_| Store {
+            link: None,
+            epoch: 0,
+            refreshing: 0,
             page: first_page,
+            history: History::default(),
             service: ServiceStatus::NotInstalled,
             status: None,
             status_error: None,
@@ -575,11 +786,7 @@ pub fn run() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
                     titlebar: Some(TitlebarOptions { title: Some("RdpGuard".into()), ..Default::default() }),
-                    window_background: if theme::mica_supported() {
-                        WindowBackgroundAppearance::MicaBackdrop
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 },
                 |window, cx| {
@@ -600,11 +807,45 @@ pub fn run() {
         // Poll loop: service state + Status every second.
         cx.spawn(async move |cx| {
             loop {
-                cx.update(refresh);
+                // Over a slow link, wait for the last answer instead of piling up requests.
+                cx.update(|cx| {
+                    if self::store(cx).read(cx).refreshing == 0 {
+                        refresh(cx);
+                    } else {
+                        // Still drop expired toasts.
+                        self::store(cx).update(cx, |s, cx| {
+                            let now = Instant::now();
+                            s.toasts.retain(|t| t.until > now);
+                            cx.notify();
+                        });
+                    }
+                });
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use NavigationDirection::{Back, Forward};
+
+    #[test]
+    fn side_buttons_walk_the_visited_pages() {
+        let mut h = History::default();
+        assert_eq!(h.step(Back, Page::Home), None);
+        h.visit(Page::Home, Page::Rdp);
+        h.visit(Page::Rdp, Page::Rdp); // the same page again is not a step
+        h.visit(Page::Rdp, Page::Logs);
+        assert_eq!(h.step(Back, Page::Logs), Some(Page::Rdp));
+        assert_eq!(h.step(Back, Page::Rdp), Some(Page::Home));
+        assert_eq!(h.step(Back, Page::Home), None);
+        assert_eq!(h.step(Forward, Page::Home), Some(Page::Rdp));
+        h.visit(Page::Rdp, Page::Bans); // a new way drops the pages ahead
+        assert_eq!(h.step(Forward, Page::Bans), None);
+        assert_eq!(h.step(Back, Page::Bans), Some(Page::Rdp));
+    }
 }

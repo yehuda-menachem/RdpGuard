@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWin
 struct Tray(#[allow(dead_code)] TrayIcon);
 impl Global for Tray {}
 
-fn hwnd(window: &Window) -> Option<HWND> {
+pub fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
         _ => None,
