@@ -82,6 +82,7 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **README (2026-12-23)**: Quick Start now begins with the ready installer from the Releases page; building from source is the second way. The icon script is documented under Development.
 - **New app icon, "time window" (2026-12-23)**: the RDP chevrons inside a ring that shows the time left. Replaces the generic monitor (`remote-desktop.ico/.png`, removed).
   - The sources are vector: `crates/rdpguard/icons/rdpguard.svg`, and `rdpguard-small.svg` for 16 to 24 px (thicker ring at the edge, more room for the chevrons).
   - Windows needs an ICO, so `python tools/build-icon.py` (Pillow, Edge) renders `rdpguard.ico` with 9 sizes, 16 to 256. The old file had only 256 px, which Windows scaled down and blurred. Run it after editing an SVG.
