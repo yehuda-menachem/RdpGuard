@@ -1,7 +1,8 @@
-//! Control another computer: the sign-in form, the live connection, and the switch that lets other
-//! computers on the home network control this one. Works without the service on this computer.
+//! Remote control: the sign-in form for another computer, the live connection, the switch that lets
+//! other computers on the home network control this one, and the Telegram bot (`telegram`). Works without the service on this computer.
 
 use super::kit::{self, Icon, Tone, Variant, ltr, row};
+use super::telegram::TelegramPanel;
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, demo, store, switch_link, t, theme as th, toast};
 use gpui::{App, Context, Div, Entity, KeyDownEvent, SharedString, WeakEntity, Window, div, prelude::*, px};
@@ -23,6 +24,7 @@ pub struct Remote {
     access_error: Option<SharedString>,
     access_busy: bool,
     was_visible: bool,
+    telegram: Entity<TelegramPanel>,
 }
 
 /// The common ssh failures in plain words; anything else as ssh said it.
@@ -92,6 +94,7 @@ impl Remote {
             access_error: None,
             access_busy: false,
             was_visible: false,
+            telegram: cx.new(TelegramPanel::new),
         }
     }
 
@@ -322,8 +325,8 @@ impl Remote {
                 c.child(kit::stack(rows))
             })
             .child(kit::note(t(
-                "טווח הרשת הביתית נקבע בהגדרות. לשליטה מחוץ לבית יש את בוט הטלגרם.",
-                "The home network range is set in Settings. From outside, use the Telegram bot.",
+                "טווח הרשת הביתית נקבע בהגדרות. לשליטה מחוץ לבית אפשר להשתמש בבוט הטלגרם שלמטה.",
+                "The home network range is set in Settings. From outside, use the Telegram bot below.",
             )))
     }
 }
@@ -340,16 +343,16 @@ fn ask_trust(this: WeakEntity<Remote>, target: Target, key: HostKey, cx: &mut Ap
         (
             t("זהות השרת השתנתה!", "The server's identity has changed!"),
             t(
-                format!("המפתח של {} שונה מזה שאישרת בעבר. זה קורה אחרי התקנה מחדש של השרת, אבל גם כשמחשב אחר מתחזה אליו. המשך רק אם זו טביעת האצבע שמופיעה במסך \"מחשב מרוחק\" בשרת עצמו: {}", ltr(&host), ltr(&print)),
-                format!("The key of {host} differs from the one you approved. That happens after the server is reinstalled, but also when another computer poses as it. Continue only if the \"Remote computer\" page on the server itself shows this fingerprint: {print}"),
+                format!("המפתח של {} שונה מזה שאישרת בעבר. זה קורה אחרי התקנה מחדש של השרת, אבל גם כשמחשב אחר מתחזה אליו. המשך רק אם זו טביעת האצבע שמופיעה במסך \"שליטה מרחוק\" בשרת עצמו: {}", ltr(&host), ltr(&print)),
+                format!("The key of {host} differs from the one you approved. That happens after the server is reinstalled, but also when another computer poses as it. Continue only if the \"Remote control\" page on the server itself shows this fingerprint: {print}"),
             ),
         )
     } else {
         (
             t(format!("להתחבר ל-{} בפעם הראשונה?", ltr(&host)), format!("Connect to {host} for the first time?")),
             t(
-                format!("ודא שזו טביעת האצבע שמופיעה במסך \"מחשב מרוחק\" בשרת עצמו: {}. הסיסמה תישלח רק אחרי האישור.", ltr(&print)),
-                format!("Check that the \"Remote computer\" page on the server itself shows this fingerprint: {print}. The password is sent only after you approve."),
+                format!("ודא שזו טביעת האצבע שמופיעה במסך \"שליטה מרחוק\" בשרת עצמו: {}. הסיסמה תישלח רק אחרי האישור.", ltr(&print)),
+                format!("Check that the \"Remote control\" page on the server itself shows this fingerprint: {print}. The password is sent only after you approve."),
             ),
         )
     };
@@ -368,8 +371,8 @@ impl Render for Remote {
             Some(l) => Self::connected(l),
             None => self.form(cx),
         };
-        let body = kit::groups().child(first).when(running, |d| d.child(self.access_card(cx)));
-        kit::page("remote", t("מחשב מרוחק", "Remote computer"), None, body)
+        let body = kit::groups().child(first).when(running, |d| d.child(self.access_card(cx)).child(self.telegram.clone()));
+        kit::page("remote", t("שליטה מרחוק", "Remote control"), None, body)
     }
 }
 

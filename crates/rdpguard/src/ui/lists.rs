@@ -2,7 +2,7 @@
 //! always-on list (reachable even when RDP is closed). Each tab keeps its own draft of rows; Save
 //! validates the current tab and sends it to the service.
 
-use super::kit::{self, Icon, Tone, Variant, col, row};
+use super::kit::{self, Icon, Spot, Tone, Variant, col, row};
 use super::text_input::TextInput;
 use super::{ToastKind, call, confirm, refresh, t, theme as th, toast};
 use gpui::{Context, Entity, Focusable, Hsla, SharedString, Window, div, prelude::*, px};
@@ -153,8 +153,15 @@ impl Lists {
     fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blank = Client { address: String::new(), name: String::new(), is_open: self.tab == Tab::Always };
         let row = self.make_row(&blank, cx);
-        // Straight into typing: the new line's address field takes the focus.
-        row.address.read(cx).focus_handle(cx).focus(window, cx);
+        // Straight into typing: the new line's address field takes the focus. Only once it has been drawn
+        // (the callbacks run before their frame): Root takes focus back from a control it has not seen.
+        let field = row.address.read(cx).focus_handle(cx);
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                kit::reveal_focus();
+                field.focus(window, cx);
+            })
+        });
         self.rows[self.tab.index()].push(row);
         cx.notify();
     }
@@ -368,6 +375,12 @@ fn outline(bad: bool, input: Entity<TextInput>) -> gpui::Div {
 
 impl Render for Lists {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A button on the home page leads to one of the two lists.
+        match kit::spotted() {
+            Some(Spot::Whitelist) => self.tab = Tab::White,
+            Some(Spot::AlwaysAllowed) => self.tab = Tab::Always,
+            _ => {}
+        }
         let tab = self.tab;
         let dirty = self.is_dirty(tab, cx);
         let this = cx.weak_entity();
@@ -379,6 +392,7 @@ impl Render for Lists {
             ],
             tab.index(),
             move |i, _, cx| {
+                kit::clear_spot();
                 let _ = this.update(cx, |l, cx| {
                     l.tab = if i == 1 { Tab::Always } else { Tab::White };
                     cx.notify();
@@ -427,7 +441,7 @@ impl Render for Lists {
             }))
             .child(toolbar)
             .child(kit::para(hint).w_full())
-            .child(list.w_full());
+            .child(kit::spot(if tab == Tab::Always { Spot::AlwaysAllowed } else { Spot::Whitelist }, list.w_full()));
         kit::page("lists", t("כתובות מורשות", "Allowed addresses"), Some(actions.into_any_element()), body)
     }
 }

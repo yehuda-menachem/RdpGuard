@@ -23,12 +23,13 @@ mod rdp_extras;
 mod remote;
 mod sessions;
 mod settings;
+mod telegram;
 mod tray;
 
 use kit::Icon;
 
 use gpui::{
-    AnyView, App, Bounds, Context, Div, Entity, FocusHandle, Global, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    AnyView, App, Bounds, Context, Div, Entity, FocusHandle, Global, MouseButton, NavigationDirection, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use rdpguard_core::ipc::{Request, Response};
@@ -106,6 +107,7 @@ pub struct Store {
     /// Status reads in flight.
     pub refreshing: u32,
     pub page: Page,
+    pub history: History,
     pub service: ServiceStatus,
     pub status: Option<Status>,
     /// Last Status request error (service unreachable, …).
@@ -121,6 +123,48 @@ pub struct Store {
     pub updating: bool,
     /// Installed services of RdpGuard's predecessors (see `service::legacy_services`).
     pub legacy: Vec<String>,
+}
+
+/// The pages behind and ahead of the current one, for the mouse's side buttons.
+#[derive(Default)]
+pub struct History {
+    back: Vec<Page>,
+    forward: Vec<Page>,
+}
+
+impl History {
+    /// Moving from `from` to `to` by a link or the sidebar.
+    fn visit(&mut self, from: Page, to: Page) {
+        if from != to {
+            self.back.push(from);
+            self.forward.clear();
+        }
+    }
+
+    /// The page one step away from `current`, if there is one.
+    fn step(&mut self, dir: NavigationDirection, current: Page) -> Option<Page> {
+        let (from, to) = match dir {
+            NavigationDirection::Back => (&mut self.back, &mut self.forward),
+            NavigationDirection::Forward => (&mut self.forward, &mut self.back),
+        };
+        let page = from.pop()?;
+        to.push(current);
+        Some(page)
+    }
+}
+
+/// A side button of the mouse. An open dialog is answered first, so it stays put.
+fn navigate(dir: NavigationDirection, cx: &mut App) {
+    store(cx).update(cx, |s, cx| {
+        if s.dialog.is_none()
+            && let Some(page) = s.history.step(dir, s.page)
+        {
+            kit::close_menu();
+            kit::clear_spot();
+            s.page = page;
+            cx.notify();
+        }
+    });
 }
 
 impl Store {
@@ -210,6 +254,7 @@ pub fn switch_link(link: Option<Arc<Conn>>, cx: &mut App) {
         }
         s.epoch += 1;
         s.page = Page::Home;
+        s.history = History::default();
         s.service = if s.link.is_some() { ServiceStatus::Running } else { ServiceStatus::NotInstalled };
         s.status = None;
         s.status_error = None;
@@ -504,7 +549,7 @@ pub fn nav_groups() -> [Vec<(Page, Icon, SharedString)>; 3] {
             (Page::Bans, Icon::Block, t("חסימות", "Bans")),
             (Page::Sessions, Icon::People, t("מחוברים", "Signed in")),
         ],
-        vec![(Page::Rdp, Icon::Server, t("שרת RDP", "RDP server")), (Page::Remote, Icon::Monitor, t("מחשב מרוחק", "Remote computer"))],
+        vec![(Page::Rdp, Icon::Server, t("שרת RDP", "RDP server")), (Page::Remote, Icon::Monitor, t("שליטה מרחוק", "Remote control"))],
         vec![
             (Page::Settings, Icon::Sliders, t("הגדרות", "Settings")),
             (Page::Diagnostics, Icon::Pulse, t("בדיקת תקינות", "Health check")),
@@ -644,12 +689,17 @@ impl Render for Root {
         });
         div()
             .track_focus(&self.focus)
+            // The mouse's side buttons act on release, as in browsers.
+            .on_mouse_up(MouseButton::Navigate(NavigationDirection::Back), |_, _, cx| navigate(NavigationDirection::Back, cx))
+            .on_mouse_up(MouseButton::Navigate(NavigationDirection::Forward), |_, _, cx| navigate(NavigationDirection::Forward, cx))
             .on_action(|_: &kit::FocusNext, window, cx| {
                 kit::close_menu();
+                kit::reveal_focus();
                 window.focus_next(cx)
             })
             .on_action(|_: &kit::FocusPrev, window, cx| {
                 kit::close_menu();
+                kit::reveal_focus();
                 window.focus_prev(cx)
             })
             .size_full()
@@ -712,6 +762,7 @@ pub fn run() {
             epoch: 0,
             refreshing: 0,
             page: first_page,
+            history: History::default(),
             service: ServiceStatus::NotInstalled,
             status: None,
             status_error: None,
@@ -775,4 +826,26 @@ pub fn run() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use NavigationDirection::{Back, Forward};
+
+    #[test]
+    fn side_buttons_walk_the_visited_pages() {
+        let mut h = History::default();
+        assert_eq!(h.step(Back, Page::Home), None);
+        h.visit(Page::Home, Page::Rdp);
+        h.visit(Page::Rdp, Page::Rdp); // the same page again is not a step
+        h.visit(Page::Rdp, Page::Logs);
+        assert_eq!(h.step(Back, Page::Logs), Some(Page::Rdp));
+        assert_eq!(h.step(Back, Page::Rdp), Some(Page::Home));
+        assert_eq!(h.step(Back, Page::Home), None);
+        assert_eq!(h.step(Forward, Page::Home), Some(Page::Rdp));
+        h.visit(Page::Rdp, Page::Bans); // a new way drops the pages ahead
+        assert_eq!(h.step(Forward, Page::Bans), None);
+        assert_eq!(h.step(Back, Page::Bans), Some(Page::Rdp));
+    }
 }

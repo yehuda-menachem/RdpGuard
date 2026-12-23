@@ -284,11 +284,11 @@ impl Render for Bans {
                         "Addresses that try to guess passwords are not banned.",
                     )),
                 )
-                .child(kit::button("bans-settings", t("הגדרות", "Settings"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Settings, cx))))
+                .child(kit::button("bans-settings", t("הגדרות", "Settings"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Settings, Some(kit::Spot::BruteForce), cx))))
             })
             .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת החסימות נכשלה", "Could not load bans"), Some(e))))
             .child(self.ban_form(cx))
-            .child(kit::group(t("חסימות פעילות", "Active bans")).child(content));
+            .child(kit::group(t("חסימות פעילות", "Active bans")).child(kit::spot(kit::Spot::ActiveBans, content)));
         kit::page("bans", t("חסימות", "Bans"), None, body)
     }
 }

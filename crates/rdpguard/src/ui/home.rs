@@ -1,7 +1,7 @@
 //! Home answers "who can get in right now?": the current state in a sentence, the way to open or end
 //! access, who it covers, and the protection that stays on.
 
-use super::kit::{self, Icon, MenuItem, Tone, Variant};
+use super::kit::{self, Spot, Icon, MenuItem, Tone, Variant};
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, act, call, confirm, is_rtl, store, t, theme as th, toast};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -500,23 +500,23 @@ impl Home {
                             .card(div()),
                     )
                 })
-                .when(local, |d| d.child(kit::setting(t("רשת מקומית", "Local network")).icon(Icon::Network).sub(t(&range, &range)).link("who-local", None, Page::Settings)))
+                .when(local, |d| d.child(kit::setting(t("רשת מקומית", "Local network")).icon(Icon::Network).sub(t(&range, &range)).link("who-local", None, Page::Settings, Some(Spot::LocalRange))))
                 .when(listed, |d| {
                     d.child(
                         kit::setting(t("רשימה לבנה", "Whitelist"))
                             .icon(Icon::List)
                             .sub(some(&white, t("הרשימה ריקה", "The list is empty")))
-                            .link("who-white", Some(addresses(white.len())), Page::Lists),
+                            .link("who-white", Some(addresses(white.len())), Page::Lists, Some(Spot::Whitelist)),
                     )
                 })
                 .child(
                     kit::setting(t("מורשים תמיד", "Always allowed"))
                         .icon(Icon::Shield)
                         .sub(some(&always, t("גם כשהגישה סגורה", "Even while access is closed")))
-                        .link("who-always", Some(addresses(always.len())), Page::Lists),
+                        .link("who-always", Some(addresses(always.len())), Page::Lists, Some(Spot::AlwaysAllowed)),
                 )
                 .children(users.map(|(n, names)| {
-                    kit::setting(t("מחוברים עכשיו", "Signed in now")).icon(Icon::People).sub(names).link("who-users", Some(n.to_string().into()), Page::Sessions)
+                    kit::setting(t("מחוברים עכשיו", "Signed in now")).icon(Icon::People).sub(names).link("who-users", Some(n.to_string().into()), Page::Sessions, None)
                 })),
         )
     }
@@ -537,7 +537,7 @@ impl Home {
                 kit::setting(t("כתובות חסומות", "Banned addresses"))
                     .icon(Icon::Block)
                     .sub(t("נחסמו אחרי ניסיונות כניסה כושלים, או ידנית", "Banned after failed sign-ins, or by hand"))
-                    .link("go-bans", Some(st.active_bans.to_string().into()), Page::Bans),
+                    .link("go-bans", Some(st.active_bans.to_string().into()), Page::Bans, Some(Spot::ActiveBans)),
             )
             .when(!st.lockdown, |d| {
                 d.child(
@@ -603,7 +603,7 @@ impl Render for Home {
             .when(off_script, |d| {
                 d.child(
                     kit::banner(Tone::Warn, t("חומת האש לא תואמת לגישה שנפתחה", "The firewall does not match the access you opened"), None)
-                        .child(kit::button("go-diag", t("בדיקת תקינות", "Health check"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Diagnostics, cx))),
+                        .child(kit::button("go-diag", t("בדיקת תקינות", "Health check"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Diagnostics, None, cx))),
                 )
             })
             .child(hero)

@@ -1,11 +1,12 @@
-//! Settings: language, default access state, local range, brute-force protection, the Telegram bot,
-//! service removal and About. One Save button validates and sends everything.
+//! Settings: language, default access state, local range, brute-force protection,
+//! service removal and About. One Save button validates and sends everything. The Telegram bot's
+//! settings are on the remote control page (`telegram`).
 
 use super::home::scope_name;
 use super::kit::{self, Icon, MenuItem, Setting, Variant, row};
 use super::text_input::TextInput;
 use super::{Store, ToastKind, call, confirm, store, t, theme as th, toast};
-use gpui::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, WeakEntity, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::{ApplyDefaultOutcome, Scope, Settings};
 use rdpguard_core::validate::is_valid_local_range;
@@ -16,8 +17,6 @@ struct Inputs {
     threshold: Entity<TextInput>,
     window: Entity<TextInput>,
     ban: Entity<TextInput>,
-    token: Entity<TextInput>,
-    chats: Entity<TextInput>,
 }
 
 impl Inputs {
@@ -27,13 +26,11 @@ impl Inputs {
             threshold: text_box("5", cx),
             window: text_box("10", cx),
             ban: text_box("60", cx),
-            token: text_box("123456:ABC…", cx),
-            chats: text_box("123456789, -100200300", cx),
         }
     }
 
-    fn texts(&self, cx: &App) -> [String; 6] {
-        [&self.range, &self.threshold, &self.window, &self.ban, &self.token, &self.chats].map(|i| i.read(cx).text().to_string())
+    fn texts(&self, cx: &App) -> [String; 4] {
+        [&self.range, &self.threshold, &self.window, &self.ban].map(|i| i.read(cx).text().to_string())
     }
 
     fn set(&self, s: &Settings, cx: &mut Context<SettingsPage>) {
@@ -42,14 +39,11 @@ impl Inputs {
         put(&self.threshold, s.brute_force.threshold.to_string(), cx);
         put(&self.window, s.brute_force.window_minutes.to_string(), cx);
         put(&self.ban, s.brute_force.ban_minutes.to_string(), cx);
-        put(&self.token, s.telegram.bot_token.clone(), cx);
-        let chats = s.telegram.allowed_chat_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-        put(&self.chats, chats, cx);
     }
 }
 
 /// Everything typed here (ranges, numbers, ids) reads left to right in Hebrew too.
-fn text_box(placeholder: &str, cx: &mut Context<SettingsPage>) -> Entity<TextInput> {
+pub fn text_box<T: 'static>(placeholder: &str, cx: &mut Context<T>) -> Entity<TextInput> {
     let input = cx.new(|cx| {
         let mut i = TextInput::new(placeholder, cx);
         i.set_ltr(true);
@@ -71,36 +65,6 @@ fn parse_num(text: &str, min: u32) -> Result<u32, SharedString> {
         Ok(n) if n >= min => Ok(n),
         _ => Err(t(format!("מספר שלם, לפחות {min}."), format!("A whole number, at least {min}."))),
     }
-}
-
-/// Comma / whitespace separated i64 chat ids, de-duplicated in order.
-fn parse_chats(text: &str) -> Result<Vec<i64>, SharedString> {
-    let mut out: Vec<i64> = Vec::new();
-    for part in text.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
-        let id = part
-            .parse::<i64>()
-            .map_err(|_| t("מזהי צ'אט חייבים להיות מספרים שלמים, מופרדים בפסיקים.", "Chat IDs must be whole numbers separated by commas."))?;
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    Ok(out)
-}
-
-/// Telegram tokens look like `123456789:AA…`: the bot id, a colon and a ~35-character secret.
-/// A soft check: it warns inline but never blocks saving.
-fn token_warning(token: &str) -> Option<SharedString> {
-    let token = token.trim();
-    if token.is_empty() {
-        return None;
-    }
-    let ok = token.split_once(':').is_some_and(|(id, secret)| {
-        !id.is_empty()
-            && id.bytes().all(|b| b.is_ascii_digit())
-            && secret.len() >= 30
-            && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    });
-    (!ok).then(|| t("זה לא נראה כמו טוקן של בוט (מספר, נקודתיים ומחרוזת ארוכה).", "This doesn't look like a bot token (a number, a colon and a long string)."))
 }
 
 fn outcome_text(o: ApplyDefaultOutcome) -> SharedString {
@@ -128,10 +92,6 @@ pub struct SettingsPage {
     default_state: Scope,
     suppress: bool,
     bf_enabled: bool,
-    tg_enabled: bool,
-    notify_sessions: bool,
-    notify_bans: bool,
-    show_token: bool,
     inputs: Inputs,
 }
 
@@ -157,10 +117,6 @@ impl SettingsPage {
             default_state: d.default_state,
             suppress: d.suppress_internet_warning,
             bf_enabled: d.brute_force.enabled,
-            tg_enabled: d.telegram.enabled,
-            notify_sessions: d.telegram.notify_sessions,
-            notify_bans: d.telegram.notify_bans,
-            show_token: false,
             inputs,
         };
         if let Some(s) = store.read(cx).settings.clone() {
@@ -192,9 +148,6 @@ impl SettingsPage {
         self.default_state = s.default_state;
         self.suppress = s.suppress_internet_warning;
         self.bf_enabled = s.brute_force.enabled;
-        self.tg_enabled = s.telegram.enabled;
-        self.notify_sessions = s.telegram.notify_sessions;
-        self.notify_bans = s.telegram.notify_bans;
         self.inputs.set(&s, cx);
         self.base = Some(s);
         cx.notify();
@@ -205,7 +158,7 @@ impl SettingsPage {
         let Some(mut s) = self.base.clone() else {
             return Err(t("ההגדרות עדיין לא נטענו מהשירות.", "The settings have not been loaded from the service yet."));
         };
-        let [range, threshold, window, ban, token, chats] = self.inputs.texts(cx);
+        let [range, threshold, window, ban] = self.inputs.texts(cx);
         if let Some(e) = range_error(&range) {
             return Err(e);
         }
@@ -213,11 +166,6 @@ impl SettingsPage {
         let threshold = parse_num(&threshold, 1).map_err(|e| label("ניסיונות עד חסימה", "Failures before a ban", e))?;
         let window = parse_num(&window, 1).map_err(|e| label("בתוך", "Within", e))?;
         let ban = parse_num(&ban, 0).map_err(|e| label("אורך החסימה", "Ban for", e))?;
-        let chats = parse_chats(&chats)?;
-        let token = token.trim().to_string();
-        if self.tg_enabled && token.is_empty() {
-            return Err(t("כדי להפעיל את הבוט יש להזין טוקן.", "Enter a bot token to enable the bot."));
-        }
         s.language = self.language.clone();
         s.default_state = self.default_state;
         s.suppress_internet_warning = self.suppress;
@@ -226,11 +174,6 @@ impl SettingsPage {
         s.brute_force.threshold = threshold;
         s.brute_force.window_minutes = window;
         s.brute_force.ban_minutes = ban;
-        s.telegram.enabled = self.tg_enabled;
-        s.telegram.bot_token = token;
-        s.telegram.allowed_chat_ids = chats;
-        s.telegram.notify_sessions = self.notify_sessions;
-        s.telegram.notify_bans = self.notify_bans;
         Ok(s)
     }
 
@@ -331,11 +274,14 @@ impl SettingsPage {
                     ),
             )
             .child(
-                kit::setting(t("טווח הרשת המקומית", "Local network range"))
-                    .icon(Icon::Network)
-                    .sub(t(format!("למשל {} או כתובת בודדת", kit::ltr("10.0.0.0/8")), "For example 10.0.0.0/8, or a single address"))
-                    .err(range_error(&range))
-                    .card(div().w(px(270.)).child(self.inputs.range.clone())),
+                kit::spot(
+                    kit::Spot::LocalRange,
+                    kit::setting(t("טווח הרשת המקומית", "Local network range"))
+                        .icon(Icon::Network)
+                        .sub(t(format!("למשל {} או כתובת בודדת", kit::ltr("10.0.0.0/8")), "For example 10.0.0.0/8, or a single address"))
+                        .err(range_error(&range))
+                        .card(div().w(px(270.)).child(self.inputs.range.clone())),
+                ),
             )
             .child(
                 kit::setting(t("אזהרה לפני פתיחה לכל האינטרנט", "Warn before opening to the whole internet"))
@@ -361,106 +307,18 @@ impl SettingsPage {
         ]);
         kit::group(t("חסימה אוטומטית", "Automatic banning"))
             .child(
-                kit::setting(t("לחסום מי שמנחש סיסמאות", "Ban password guessers"))
-                    .icon(Icon::Block)
-                    .sub(t("כתובות ברשת המקומית לא נחסמות אף פעם", "Addresses on the local network are never banned"))
-                    .card(kit::toggle("bf-enabled", self.bf_enabled).on_click(cx.listener(|this, _, _, cx| {
-                        this.bf_enabled = !this.bf_enabled;
-                        cx.notify();
-                    }))),
+                kit::spot(
+                    kit::Spot::BruteForce,
+                    kit::setting(t("לחסום מי שמנחש סיסמאות", "Ban password guessers"))
+                        .icon(Icon::Block)
+                        .sub(t("כתובות ברשת המקומית לא נחסמות אף פעם", "Addresses on the local network are never banned"))
+                        .card(kit::toggle("bf-enabled", self.bf_enabled).on_click(cx.listener(|this, _, _, cx| {
+                            this.bf_enabled = !this.bf_enabled;
+                            cx.notify();
+                        }))),
+                ),
             )
             .child(numbers.when(!self.bf_enabled, |d| d.opacity(0.5)))
-    }
-
-    fn telegram(&self, cx: &mut Context<Self>) -> Div {
-        let token = self.inputs.token.read(cx).text().to_string();
-        let token_len = token.trim().chars().count();
-        let chats = self.inputs.chats.read(cx).text().to_string();
-        let token_box: AnyElement = if self.show_token {
-            div().w(px(270.)).child(self.inputs.token.clone()).into_any_element()
-        } else {
-            // Plain flex, not `row()`: the masked value is a machine string and stays LTR in Hebrew.
-            kit::tabbable(div().id("tg-token-mask"))
-                .w(px(270.))
-                .h(px(32.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .rounded(px(th::R_CTL))
-                .bg(th::ground())
-                .border_1()
-                .border_color(th::line_strong())
-                .cursor_pointer()
-                .hover(|d| d.border_color(th::muted()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.show_token = true;
-                    cx.notify();
-                }))
-                .child(if token_len == 0 { kit::para(t("לא הוגדר", "Not set")) } else { kit::para("•".repeat(token_len.min(28))) })
-                .into_any_element()
-        };
-        let show = kit::button("tg-show", if self.show_token { t("הסתר", "Hide") } else { t("הצג", "Show") }, Variant::Subtle).on_click(cx.listener(|this, _, _, cx| {
-            this.show_token = !this.show_token;
-            cx.notify();
-        }));
-        let token_err = (self.tg_enabled && token_len == 0)
-            .then(|| t("בלי טוקן אי אפשר להפעיל את הבוט", "The bot cannot run without a token"))
-            .or_else(|| token_warning(&token));
-        let switch = |id: &'static str, row: Setting, on: bool, flip: fn(&mut Self)| {
-            row.end(kit::toggle(id, on).on_click(cx.listener(move |this, _, _, cx| {
-                flip(this);
-                cx.notify();
-            })))
-        };
-        let alerts = kit::stack(vec![
-            switch("tg-sessions", kit::setting(t("התראה כשמישהו מתחבר ב-RDP", "Alert when someone connects over RDP")), self.notify_sessions, |p| p.notify_sessions = !p.notify_sessions),
-            switch("tg-bans", kit::setting(t("התראה כשכתובת נחסמת", "Alert when an address is banned")), self.notify_bans, |p| p.notify_bans = !p.notify_bans),
-        ]);
-        let bot = kit::stack(vec![
-            kit::setting(t("טוקן הבוט", "Bot token"))
-                .sub(t(format!("מתקבל מ-{} בטלגרם", kit::ltr("@BotFather")), "You get it from @BotFather in Telegram"))
-                .err(token_err)
-                .end(row().items_center().gap(px(th::S_4)).child(show).child(token_box)),
-            kit::setting(t("מי יכול לשלוט", "Who may control it"))
-                .sub(t("מזהי צ'אט, מופרדים בפסיק. לקבוצה: גם מזהה הקבוצה וגם של כל אדם", "Chat IDs, separated by commas. For a group: its ID and each person's too"))
-                .err(parse_chats(&chats).err())
-                .end(div().w(px(270.)).child(self.inputs.chats.clone())),
-        ]);
-        let guide = kit::card()
-            .child(row().child(kit::strong(t("איך מחברים", "How to connect"))))
-            .child(step(
-                1,
-                t(
-                    format!("בטלגרם, פתח שיחה עם {}, שלח {} ועקוב אחר ההוראות. הדבק למעלה את הטוקן שתקבל.", kit::ltr("@BotFather"), kit::ltr("/newbot")),
-                    "In Telegram, open a chat with @BotFather, send /newbot and follow the steps. Paste the token you get above.",
-                ),
-            ))
-            .child(step(
-                2,
-                t("הפעל את הבוט, שמור, ושלח לו הודעה כלשהי. הוא יענה עם מזהה הצ'אט שלך.", "Turn the bot on, save, and send it any message. It replies with your chat ID."),
-            ))
-            .child(step(
-                3,
-                t(
-                    format!("הוסף את המזהה למי שיכול לשלוט ושמור שוב. {} מציג את הפקודות.", kit::ltr("/help")),
-                    "Add that ID to those who may control it and save again. /help lists the commands.",
-                ),
-            ));
-        kit::group(t("בוט טלגרם", "Telegram bot"))
-            .child(
-                kit::setting(t("שליטה והתראות מטלגרם", "Control and alerts from Telegram"))
-                    .icon(Icon::Chat)
-                    .sub(t("לפתוח ולסגור גישה מהטלפון, גם מחוץ לבית", "Open and close access from your phone, away from home too"))
-                    .card(kit::toggle("tg-enabled", self.tg_enabled).on_click(cx.listener(|this, _, _, cx| {
-                        this.tg_enabled = !this.tg_enabled;
-                        cx.notify();
-                    }))),
-            )
-            .child(bot)
-            .child(alerts.when(!self.tg_enabled, |d| d.opacity(0.5)))
-            // Setup steps are for whoever has not connected a bot yet.
-            .when(token_len == 0, |d| d.child(guide))
     }
 
     fn danger_zone(cx: &mut Context<Self>) -> Div {
@@ -497,7 +355,21 @@ impl SettingsPage {
 
 /// Send the validated settings; on success optionally apply the default, then reload the store
 /// (which also switches the UI language if it changed).
-fn commit(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App) {
+///
+/// The service takes the settings whole, so the Telegram part, which another page edits, is read
+/// again first: this form's copy of it may be old.
+fn commit(this: WeakEntity<SettingsPage>, mut s: Settings, apply: bool, cx: &mut App) {
+    call(cx, Request::GetSettings, move |r, cx| match r {
+        Ok(Response::Settings(now)) => {
+            s.telegram = now.telegram;
+            send(this, s, apply, cx)
+        }
+        Ok(_) => toast(cx, t("תשובה לא צפויה מהשירות", "Unexpected reply from the service"), ToastKind::Error),
+        Err(e) => toast(cx, e, ToastKind::Error),
+    });
+}
+
+fn send(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App) {
     let saved = s.clone();
     call(cx, Request::SetSettings(s), move |r, cx| {
         let r = match r {
@@ -550,28 +422,6 @@ fn uninstall(cx: &mut App) {
     .detach();
 }
 
-/// Numbered setup step.
-fn step(n: u8, text: SharedString) -> Div {
-    row()
-        .items_start()
-        .gap(px(th::S_8))
-        .child(
-            div()
-                .flex_none()
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(th::wash_strong())
-                .text_size(px(th::FS_12))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(th::muted())
-                .child(n.to_string()),
-        )
-        .child(kit::fill(kit::para(text)).flex_1())
-}
-
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The one save button, beside the title: it lights up when there is something to save.
@@ -599,25 +449,9 @@ impl Render for SettingsPage {
             .child(self.general(cx))
             .child(self.access(cx))
             .child(self.brute_force(cx))
-            .child(self.telegram(cx))
             .child(self.about(cx))
             // Removing the service works on this computer only.
             .when(self.store.read(cx).link.is_none(), |d| d.child(Self::danger_zone(cx)));
         kit::page_with_pinned_title("settings", t("הגדרות", "Settings"), Some(actions), body)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_shape() {
-        assert!(token_warning("").is_none());
-        assert!(token_warning("  123456789:AAHk3vQ2x_Zp-9LmNoPqRsTuVwXyZ012345 ").is_none());
-        assert!(token_warning("123456789").is_some());
-        assert!(token_warning("abc:AAHk3vQ2x_Zp-9LmNoPqRsTuVwXyZ012345").is_some());
-        assert!(token_warning("123:short").is_some());
-        assert!(token_warning("123:AAHk3vQ2x Zp-9LmNoPqRsTuVwXyZ012345").is_some());
     }
 }

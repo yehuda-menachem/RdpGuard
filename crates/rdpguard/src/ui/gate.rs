@@ -80,7 +80,7 @@ impl Render for Gate {
                     kit::setting(t("שליטה במחשב אחר", "Control another computer"))
                         .icon(Icon::Monitor)
                         .sub(t("לזה לא צריך להתקין כאן את השירות", "That does not need the service here"))
-                        .link("gate-remote", None, super::Page::Remote),
+                        .link("gate-remote", None, super::Page::Remote, None),
                 ),
             );
         kit::page("gate", t("ברוך הבא", "Welcome"), None, page)

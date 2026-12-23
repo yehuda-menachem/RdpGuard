@@ -85,12 +85,27 @@ thread_local! {
     /// Scroll handle of each page, kept across renders, and the page drawn last (the current one).
     static PAGE_SCROLL: std::cell::RefCell<(std::collections::HashMap<&'static str, gpui::ScrollHandle>, Option<gpui::ScrollHandle>)> =
         Default::default();
+    /// Tab just moved the focus, and the newly focused control has not been revealed yet.
+    static REVEAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Let the next `reveal` scroll. Called when Tab / Shift+Tab moves the focus.
+pub fn reveal_focus() {
+    REVEAL.set(true);
 }
 
 /// Scroll the current page so a focused control that sits above or below its viewport comes into
 /// view (Tab onto an off-screen control). Controls outside the page horizontally (the sidebar) and
 /// ones already visible (a dialog over the page) leave the scroll alone.
+/// GPUI calls this on every frame while the control has focus, so it acts once per Tab: otherwise
+/// scrolling away from a focused control would snap straight back to it.
 pub fn reveal(b: gpui::Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App) {
+    if REVEAL.take() {
+        scroll_to(b, window);
+    }
+}
+
+fn scroll_to(b: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let Some(handle) = PAGE_SCROLL.with(|p| p.borrow().1.clone()) else { return };
     let vp = handle.bounds();
     if b.right() <= vp.left() || b.left() >= vp.right() {
@@ -360,15 +375,68 @@ impl Setting {
     pub fn card(self, control: impl IntoElement) -> Div {
         self.end(control).rounded(px(th::R_CTL)).bg(th::surface()).border_1().border_color(th::line())
     }
-    pub fn link(self, id: impl Into<ElementId>, value: Option<SharedString>, to: Page) -> Stateful<Div> {
+    pub fn link(self, id: impl Into<ElementId>, value: Option<SharedString>, to: Page, spot: Option<Spot>) -> Stateful<Div> {
         let value = row().items_center().gap(px(th::S_12)).children(value.map(para)).child(icon(Icon::Chevron, 16., th::muted()));
-        tabbable(self.card(value).id(id)).cursor_pointer().hover(|s| s.bg(th::surface_hover())).on_click(move |_, _, cx| go(to, cx))
+        tabbable(self.card(value).id(id)).cursor_pointer().hover(|s| s.bg(th::surface_hover())).on_click(move |_, _, cx| go(to, spot, cx))
     }
 }
 
-/// Switch to `page`.
-pub fn go(page: Page, cx: &mut App) {
+/// The settings that buttons on other pages lead to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    LocalRange,
+    BruteForce,
+    Whitelist,
+    AlwaysAllowed,
+    ActiveBans,
+}
+
+/// How long the mark around the target stays, its fade-out included.
+const SPOT_TIME: Duration = Duration::from_millis(2600);
+
+thread_local! {
+    /// The target of the last such button, when it was clicked, and whether it was scrolled to.
+    static SPOT: Cell<Option<(Spot, Instant, bool)>> = const { Cell::new(None) };
+}
+
+/// The target to mark now, if a button has just led to one.
+pub fn spotted() -> Option<Spot> {
+    SPOT.get().filter(|(_, at, _)| at.elapsed() < SPOT_TIME).map(|(s, ..)| s)
+}
+
+pub fn clear_spot() {
+    SPOT.set(None);
+}
+
+/// Wrap a target: right after a button led here, it is scrolled into view and gets a faint accent
+/// ring that fades out, so the eye finds it. Any other time it is `el` as is.
+pub fn spot(here: Spot, el: Div) -> Div {
+    if spotted() != Some(here) {
+        return el;
+    }
+    let bring = gpui::canvas(
+        |mut b, window, _| {
+            if let Some((s, at, false)) = SPOT.get() {
+                SPOT.set(Some((s, at, true)));
+                // The top of a long table is enough.
+                b.size.height = b.size.height.min(px(120.));
+                scroll_to(b, window);
+            }
+        },
+        |_, _, _, _| {},
+    );
+    let ring = div().absolute().inset(px(-1.)).rounded(px(th::R_CTL)).border_1().with_animation("spot", Animation::new(SPOT_TIME), |el, d| {
+        let a = (d / 0.1).min(1.) * ((1. - d) / 0.5).min(1.);
+        el.border_color(th::tint(th::signal(), 0.7 * a)).bg(th::tint(th::signal(), 0.06 * a))
+    });
+    el.relative().child(bring.absolute().inset_0()).child(ring)
+}
+
+/// Switch to `page`, and mark `spot` on it.
+pub fn go(page: Page, spot: Option<Spot>, cx: &mut App) {
+    SPOT.set(spot.map(|s| (s, Instant::now(), false)));
     store(cx).update(cx, |s, cx| {
+        s.history.visit(s.page, page);
         s.page = page;
         cx.notify();
     });
@@ -810,7 +878,7 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
             .cursor_pointer()
             .when(active, |d| d.bg(th::wash_strong()))
             .hover(|s| s.bg(th::wash()))
-            .on_click(move |_, _, cx| go(page, cx))
+            .on_click(move |_, _, cx| go(page, None, cx))
             .child(mark)
             .child(icon(i, 18., th::ink()))
             .child(div().flex_1().when(is_rtl(), |d| d.flex().justify_end()).child(label))
