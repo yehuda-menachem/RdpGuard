@@ -1,5 +1,6 @@
-//! RDP server settings: on/off, listener port, NLA, security layer, encryption level.
-//! Every change is provisional on the service side; the global banner asks to confirm it.
+//! RDP settings, in four tabs. Here: on/off, listener port, NLA, security layer, encryption level.
+//! Each of these changes is provisional on the service side; the global banner asks to confirm it.
+//! The rest of every tab comes from `rdp_extras`.
 
 use super::kit::{self, Icon, Tone, Variant, row};
 use super::text_input::TextInput;
@@ -9,7 +10,21 @@ use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::rdpconfig::{Encryption, RdpConfig, RdpConfigView, SecurityLayer};
 use rdpguard_core::service::ServiceStatus;
 
+/// The views of the page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    General,
+    Security,
+    Users,
+    Sessions,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::General, Tab::Security, Tab::Users, Tab::Sessions];
+}
+
 pub struct Rdp {
+    tab: Tab,
     store: Entity<Store>,
     view: Option<RdpConfigView>,
     error: Option<SharedString>,
@@ -44,7 +59,10 @@ impl Rdp {
         });
         cx.observe(&port, |_, _, cx| cx.notify()).detach();
         let extras = cx.new(super::rdp_extras::RdpExtrasPanel::new);
-        Rdp { store, view: None, error: None, port, busy: false, was_visible: false, pending: None, extras }
+        // RDPGUARD_RDP_TAB=0..3 opens that tab first (dev screenshots).
+        let tab = std::env::var("RDPGUARD_RDP_TAB").ok().and_then(|n| Tab::ALL.get(n.parse::<usize>().ok()?).copied()).unwrap_or(Tab::General);
+        extras.update(cx, |e, _| e.tab = tab);
+        Rdp { tab, store, view: None, error: None, port, busy: false, was_visible: false, pending: None, extras }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -132,7 +150,7 @@ pub fn locked() -> Div {
 
 impl Render for Rdp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = t("שרת RDP", "RDP server");
+        let title = t("הגדרות RDP", "RDP settings");
         let Some(v) = self.view.clone() else {
             let body = match &self.error {
                 Some(e) => kit::banner(Tone::Bad, t("לא ניתן לקרוא את הגדרות ה-RDP", "Cannot read the RDP settings"), Some(e.clone())),
@@ -265,7 +283,7 @@ impl Render for Rdp {
                 )),
             )
         });
-        let security_group = kit::group(t("אבטחה", "Security"))
+        let security_group = kit::group(t("הזדהות והצפנה", "Identity and encryption"))
             .children(weak_spot)
             .child(
                 kit::setting(t("זיהוי לפני התחברות (NLA)", "Network Level Authentication (NLA)"))
@@ -291,10 +309,26 @@ impl Render for Rdp {
             )
         });
 
+        let tabs = kit::tabs(
+            "rdp-tab",
+            vec![t("כללי", "General"), t("אבטחה", "Security"), t("משתמשים", "Users"), t("סשנים", "Sessions")],
+            self.tab as usize,
+            move |i, _, cx| {
+                let _ = weak.update(cx, |s, cx| {
+                    s.tab = Tab::ALL[i];
+                    s.extras.update(cx, |e, cx| {
+                        e.tab = Tab::ALL[i];
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+            },
+        );
         let body = kit::groups()
+            .child(tabs)
             .children(policy_note)
-            .child(connection)
-            .child(security_group)
+            .when(self.tab == Tab::General, |d| d.child(connection))
+            .when(self.tab == Tab::Security, |d| d.child(security_group))
             .child(self.extras.clone());
         kit::page("rdp-page", title, None, body)
     }

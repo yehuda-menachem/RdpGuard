@@ -409,6 +409,6 @@ impl Render for Sessions {
                 if remote_host(cx).is_some() { t("התחבר ב-RDP", "Connect with RDP") } else { t("בדיקת חיבור", "Test the connection") },
                 Variant::Standard,
             ).on_click(move |_, _, cx| test_session(port, cx)));
-        kit::page("sessions", t("מחוברים", "Signed in"), Some(header.into_any_element()), body)
+        kit::page("sessions", t("חיבורים", "Connections"), Some(header.into_any_element()), body)
     }
 }

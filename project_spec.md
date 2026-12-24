@@ -1,7 +1,7 @@
 # RdpGuard — project spec
 
-A Rust rewrite of RdpWatcher (C#/WPF). Time-windowed RDP access control through the Windows
-Firewall, plus brute-force banning, a session monitor, a CLI and a Telegram bot.
+A Rust rewrite of RdpWatcher (C#/WPF). Remote Desktop management and security: time-windowed access through
+the Windows Firewall, brute-force banning, RDP server settings, users and connections, a CLI and a Telegram bot.
 
 ## Architecture
 
@@ -42,7 +42,7 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 - **Design:** looks like Windows 11's own Settings app. Tokens in `ui/theme.rs`, one component per role in `ui/kit.rs`; screens hold no colors or sizes of their own. The rules are in "Design rules" below.
 - **RTL:** Arke's patched GPUI fixes glyph order. Our layout handles direction: `kit::row()` reverses in Hebrew, `t(he, en)` wraps Hebrew in RLE…PDF (an RTL base direction), and `TextInput` right-aligns and shifts indices.
 - **State:** a global `Store` entity (service, Status, Settings, toasts, dialog). Every pipe call runs on the background executor (`ui::call`), with polling every second.
-- **Development:** `RDPGUARD_NO_ELEVATE=1` at build time drops the admin requirement. `RDPGUARD_DEMO=1` runs against sample data. `RDPGUARD_PAGE=<page>` opens a given screen. `RDPGUARD_DEMO_STATE=idle|scheduled|lockdown|exposed|noservice` picks the state of the home screen, `RDPGUARD_DEMO_BANNERS=1` and `RDPGUARD_DEMO_PENDING=1` show the message strips. `tools/screenshot.ps1` renders only the app window (`-Id`, `-Width`, `-Height`, taller than the screen works; `-Park` moves it off-screen, `-Keys "tab enter"` presses keys first). `tools/shoot-all.ps1 -OutDir <dir>` saves every page in both languages and themes from demo mode.
+- **Development:** `RDPGUARD_NO_ELEVATE=1` at build time drops the admin requirement. `RDPGUARD_DEMO=1` runs against sample data. `RDPGUARD_PAGE=<page>` opens a given screen. `RDPGUARD_DEMO_STATE=idle|scheduled|lockdown|exposed|noservice` picks the state of the overview and Open access pages, `RDPGUARD_RDP_TAB=0..3` opens a tab of the RDP settings, `RDPGUARD_DEMO_BANNERS=1` and `RDPGUARD_DEMO_PENDING=1` show the message strips. `tools/screenshot.ps1` renders only the app window (`-Id`, `-Width`, `-Height`, taller than the screen works; `-Park` moves it off-screen, `-Keys "tab enter"` presses keys first). `tools/shoot-all.ps1 -OutDir <dir>` saves every page in both languages and themes from demo mode.
 
 ## Design rules
 
@@ -51,7 +51,8 @@ service ──COM HNetCfg.FwPolicy2──▶ Windows Firewall
 - **Surfaces:** frame, page, card, popup. The frame is a flat color and the native title bar is painted to match (`theme::match_title_bar`). No Mica: it takes the wallpaper's hue.
 - **Type:** 12 / 14 / 20 / 28, regular and semibold. **Space:** 4 between cards, 8 from heading to card, 24 between groups. Content is at most 960 px wide.
 - **Controls:** one from several = `kit::combo`; on/off = `kit::toggle`, with the state in words; views of a page = `kit::tabs`. A table row has one visible action and the rest in `kit::more`. One Save per page, beside the title, lit only when something changed. Validation replaces the row's description (`.err`).
-- **Home:** answers "who can get in now?" in a sentence, read from the firewall rules and not from the last request. When the rules disagree it says so, never "closed".
+- **Pages:** the sidebar has an overview and three headed parts: Access and protection (Open access, Allowed addresses, Bans), Server (Connections, RDP settings), Program (Remote management, Settings, Health check, Logs). A page's title is its sidebar name (`nav_groups`). A setting lives on the page of its subject; the Settings page holds only the program's own.
+- **Overview:** answers "who can get in now?" in a sentence, read from the firewall rules and not from the last request. When the rules disagree it says so, never "closed".
 - **Copy:** the user's words (no scope names, no `x.x.x.x`), verbs on buttons, what will happen in descriptions, no em dashes.
 - **Contrast:** AA for all text on every surface, both themes; checked by `theme::tests::text_is_readable_in_both_themes`.
 
@@ -82,6 +83,17 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.2.1 (2026-12-24)**: on the Open access page the "Open access" button sits under the choices it sends, on the controls' side, instead of across the page from them. The same for every save button under a group.
+  - Allowed addresses: the address and name fields share the whole line, and "Add address" sits under the last line, where the new one appears.
+  - The lists are read again on every visit, so the Reload button is gone. "Discard" shows only while there are unsaved changes.
+  - Saving one list no longer wipes unsaved changes in the other tab, and a save that failed keeps what was typed.
+- **1.2.0, from an access opener to RDP management (2026-12-24)**
+  - The home page is now an overview (`ui/home.rs`): the access state, who is signed in, the last RDP connection, Remote Desktop and its port, health, bans and the emergency lockdown. Every row leads to its page. Health and the last connection are read on each visit and then every 5 minutes.
+  - Opening access has its own page (`ui/access.rs`, the former home page), together with the normal state and the local range.
+  - The sidebar has headings, and scrolls in a short window. Renamed: Signed in → Connections, RDP server → RDP settings, Remote control → Remote management.
+  - Automatic banning moved from Settings to a tab of the Bans page.
+  - `SettingsPage` is shown in three places (`settings::Part`). Each saves only its own fields over a fresh read, so saving on one page cannot undo a change made on another.
+  - RDP settings has four tabs: General, Security, Users, Sessions. Typed values that were not saved survive switching tabs, and a re-read of the same lockout policy no longer wipes them.
 - **1.1.6, connection files and history (2026-12-23)**
   - Connection files (`rdpguard-core::rdpfile`): the RDP page writes a ready-made `.rdp` for any user, from the list of allowed users or a typed name. UTF-16 like mstsc's own, with the address, the port when it is not 3389 and the user name. Never a password: Windows can only read a stored one under the account and computer that wrote it. The last address used is kept in `RdpFileAddress.txt`. CLI: `rdp file <path> <address> [user]`.
   - Connection history (`rdpguard-core::history`, request `History`): events 21, 23, 24 and 25 of Windows' LocalSessionManager/Operational log, paired by session into user, address, start, end. Nothing is stored by RdpGuard. The computer's own screen is left out, an end that was never logged stays unknown, 200 newest rows. Shown on the Signed in page. CLI: `history [n]`.

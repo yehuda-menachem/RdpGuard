@@ -1,6 +1,6 @@
 [package]
 name = "rdpguard"
-description = "RdpGuard - time-based RDP access control for Windows"
+description = "RdpGuard - Remote Desktop management and security for Windows"
 version.workspace = true
 edition = "2024"
 license.workspace = true

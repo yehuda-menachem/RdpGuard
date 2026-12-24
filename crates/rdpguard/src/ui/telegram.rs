@@ -1,4 +1,4 @@
-//! The Telegram bot's settings, a part of the remote control page. Saves on its own: it reads the
+//! The Telegram bot's settings, a part of the remote management page. Saves on its own: it reads the
 //! service's current settings and replaces only the Telegram part.
 
 use super::kit::{self, Icon, Setting, Variant, row};

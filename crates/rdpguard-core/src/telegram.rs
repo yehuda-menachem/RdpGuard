@@ -350,15 +350,15 @@ fn is_authorized(chat_id: i64, sender: Option<i64>, allowed: &[i64]) -> bool {
 fn unauthorized_text(he: bool, chat_id: i64, sender: Option<i64>) -> String {
     if let (true, Some(user)) = (chat_id < 0, sender) {
         return if he {
-            format!("אין הרשאה. בקבוצה צריך להוסיף בהגדרות RdpGuard גם את מזהה הקבוצה ({chat_id}) וגם את מזהה המשתמש שלך ({user}).")
+            format!("אין הרשאה. בקבוצה צריך להוסיף ב-RdpGuard, במסך ניהול מרחוק, גם את מזהה הקבוצה ({chat_id}) וגם את מזהה המשתמש שלך ({user}).")
         } else {
-            format!("Not authorized. In a group, add both the group id ({chat_id}) and your user id ({user}) in RdpGuard Settings.")
+            format!("Not authorized. In a group, add both the group id ({chat_id}) and your user id ({user}) in RdpGuard, on the Remote management page.")
         };
     }
     if he {
-        format!("אין הרשאה. מזהה הצ'אט שלך הוא {chat_id} — הוסף אותו בהגדרות RdpGuard.")
+        format!("אין הרשאה. מזהה הצ'אט שלך הוא {chat_id} — הוסף אותו ב-RdpGuard, במסך ניהול מרחוק.")
     } else {
-        format!("Not authorized. Your chat id is {chat_id} — add it in RdpGuard Settings.")
+        format!("Not authorized. Your chat id is {chat_id} — add it in RdpGuard, on the Remote management page.")
     }
 }
 
@@ -992,7 +992,7 @@ mod tests {
         };
         let reply = process_message(42, Some(42), "/open all 30 confirm", &[1, 2], false, now(), &d);
         assert!(!*called.borrow());
-        assert_eq!(reply, "Not authorized. Your chat id is 42 — add it in RdpGuard Settings.");
+        assert_eq!(reply, "Not authorized. Your chat id is 42 — add it in RdpGuard, on the Remote management page.");
         assert!(process_message(42, Some(42), "/status", &[], true, now(), &d).contains("42"));
         assert!(!*called.borrow());
         // An allowed group, but the sender is not allowed: refused, and told both ids.

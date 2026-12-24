@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory)][string]$OutDir,
   [string]$Exe = "$PSScriptRoot\..\target\release\rdpguard.exe",
-  [string[]]$Pages = @("home", "lists", "sessions", "rdp", "bans", "settings", "diag", "logs", "remote"),
+  [string[]]$Pages = @("home", "access", "lists", "sessions", "rdp", "bans", "settings", "diag", "logs", "remote"),
   [string[]]$Langs = @("he", "en"),
   [string[]]$Themes = @("light", "dark"),
   # Physical pixels; 0 keeps the window's own size. Taller than the screen is fine: long pages render whole.

@@ -1,9 +1,9 @@
-//! The lower part of the RDP server page: session limits and shadowing, device redirection and
+//! What the RDP settings page shows beyond `rdp`, by tab: session limits and shadowing, device redirection and
 //! start program, logon hardening (lockout policy, Remote Desktop Users), transport options, and
 //! the service / licensing tools. Toggles apply at once; typed values save with their card's button.
 
 use super::kit::{self, Icon, Setting, Tone, Variant, row};
-use super::rdp::locked as locked_by_policy;
+use super::rdp::{Tab, locked as locked_by_policy};
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, store, t, theme as th, toast};
 use gpui::{App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
@@ -29,6 +29,8 @@ struct Inputs {
 }
 
 pub struct RdpExtrasPanel {
+    /// The open tab, set by the page.
+    pub tab: Tab,
     store: Entity<Store>,
     view: Option<RdpExtrasView>,
     lockout: Option<LockoutPolicy>,
@@ -88,6 +90,7 @@ impl RdpExtrasPanel {
             file_user: num("שם משתמש", "User name"),
         };
         RdpExtrasPanel {
+            tab: Tab::General,
             store,
             view: None,
             lockout: None,
@@ -122,7 +125,10 @@ impl RdpExtrasPanel {
         let this = cx.weak_entity();
         call(cx, Request::Lockout, move |r, cx| {
             let _ = this.update(cx, |s, cx| {
-                if let Ok(Response::Lockout(p)) = r {
+                // The same policy again must not wipe what is being typed.
+                if let Ok(Response::Lockout(p)) = r
+                    && s.lockout.as_ref() != Some(&p)
+                {
                     s.show_lockout(p, cx);
                 }
                 cx.notify();
@@ -208,9 +214,9 @@ fn minutes() -> SharedString {
     t("דקות", "minutes")
 }
 
-/// The button that saves a stack's typed values, under it.
+/// The button that saves a stack's typed values, under its controls.
 fn save_row(button: impl IntoElement) -> Div {
-    row().pt(px(th::S_8)).child(button)
+    row().pt(px(th::S_8)).child(div().flex_1()).child(button)
 }
 
 impl Render for RdpExtrasPanel {
@@ -295,7 +301,7 @@ impl Render for RdpExtrasPanel {
                     .sub(t("מי שמתחבר מעבר למספר הזה נדחה. ריק: בלי הגבלה", "Anyone past this number is refused. Empty: no limit")), &i.max_conn, t("חיבורים", "users"), "max_connections"),
             ]))
             .when(!limits_locked, |d| d.child(save_row(save_limits)));
-        let sessions = kit::group(t("סשנים", "Sessions")).child(kit::stack(vec![
+        let sessions = kit::group(t("התנהגות הסשן", "Session behavior")).child(kit::stack(vec![
             flip!(
                 "rdpx-end",
                 kit::setting(t("לסגור סשן שהגיע להגבלה", "Close a session that reaches a limit"))
@@ -433,7 +439,7 @@ impl Render for RdpExtrasPanel {
                 .sub(t("שם מקומי, או DOMAIN\\name", "A local name, or DOMAIN\\name"))
                 .end(row().items_center().gap(px(th::S_8)).child(div().w(px(200.)).child(self.inputs.user.clone())).child(add_user)),
         );
-        let users = kit::group(t("מי מורשה להשתמש ב-RDP", "Who may use RDP"))
+        let users = kit::group(t("משתמשים מורשים", "Allowed users"))
             .child(kit::stack(users_rows))
             .child(kit::note(if self.users.as_ref().is_some_and(|u| u.is_empty()) {
                 t("כרגע רק מנהלי מערכת יכולים להתחבר.", "Right now only administrators can connect.")
@@ -550,7 +556,12 @@ impl Render for RdpExtrasPanel {
             )
             .children(licensing);
 
-        kit::groups().child(limits).child(sessions).child(redirection).child(program).child(sign_in).child(users).child(files).child(lockout).child(performance).child(service)
+        match self.tab {
+            Tab::General => kit::groups().child(performance).child(service),
+            Tab::Security => kit::groups().child(lockout).child(sign_in),
+            Tab::Users => kit::groups().child(users).child(files),
+            Tab::Sessions => kit::groups().child(limits).child(sessions).child(redirection).child(program),
+        }
     }
 }
 

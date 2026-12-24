@@ -82,7 +82,7 @@ pub fn home_bounds(range: &str) -> Result<(Ipv4Addr, Ipv4Addr)> {
     };
     match bounds {
         Some((a, b)) if a <= b && block(a) != 0 && block(a) == block(b) => Ok((a, b)),
-        _ => bail!("Remote control needs a private local network range in Settings (e.g. 192.168.0.0-192.168.255.255), not '{r}'."),
+        _ => bail!("Remote management needs a private local network range on the Open access page (e.g. 192.168.0.0-192.168.255.255), not '{r}'."),
     }
 }
 
@@ -158,7 +158,7 @@ pub fn set(on: bool) -> Result<RemoteAccessView> {
             }
             return Err(e);
         }
-        crate::info!("Remote control over SSH is on for {}", store::local_range());
+        crate::info!("Remote management over SSH is on for {}", store::local_range());
     } else {
         // Stop first: without the rules a running sshd could be open to everyone.
         powershell(
@@ -168,7 +168,7 @@ pub fn set(on: bool) -> Result<RemoteAccessView> {
         .context("turning off the Windows OpenSSH Server")?;
         store::set_remote_access(false)?;
         firewall::set_ssh_rules(None)?;
-        crate::info!("Remote control over SSH is off");
+        crate::info!("Remote management over SSH is off");
     }
     Ok(view())
 }

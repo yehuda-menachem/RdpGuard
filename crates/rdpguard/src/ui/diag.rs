@@ -1,6 +1,6 @@
 //! Diagnostics: what the firewall and the RDP server look like right now, and the matched rules.
 
-use super::home::scope_name;
+use super::access::scope_name;
 use super::kit::{self, Icon, Tone, Variant, col, status};
 use super::{call, t, theme as th};
 use gpui::{Context, Div, SharedString, Window, prelude::*, px};
@@ -66,7 +66,7 @@ fn persisted(raw: &Option<String>) -> SharedString {
 }
 
 /// What is definitely wrong, in reading order. Unknown readings are not counted as problems.
-fn problems(d: &Diagnostics) -> Vec<SharedString> {
+pub fn problems(d: &Diagnostics) -> Vec<SharedString> {
     let r = &d.state;
     [
         (r.is_role_active == Some(false), t("חוקי ה-RDP בחומת האש כבויים", "The RDP firewall rules are off")),

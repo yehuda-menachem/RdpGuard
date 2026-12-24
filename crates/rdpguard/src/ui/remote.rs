@@ -1,4 +1,4 @@
-//! Remote control: the sign-in form for another computer, the live connection, the switch that lets
+//! Remote management: the sign-in form for another computer, the live connection, the switch that lets
 //! other computers on the home network control this one, and the Telegram bot (`telegram`). Works without the service on this computer.
 
 use super::kit::{self, Icon, Tone, Variant, ltr, row};
@@ -37,7 +37,7 @@ fn explain(e: &str) -> SharedString {
         // cmd names the file only when its folder exists.
         t("RdpGuard לא מותקן בשרת, או שהשירות שלו לא הותקן.", "RdpGuard is not installed on the server, or its service is not installed.")
     } else if e.contains("No SSH server answered") {
-        t("אין תשובה מהכתובת הזו. בדוק את הכתובת, ושהשליטה מרחוק מופעלת בשרת.", "No answer from this address. Check it, and that remote control is on at the server.")
+        t("אין תשובה מהכתובת הזו. בדוק את הכתובת, ושהניהול מרחוק מופעל בשרת.", "No answer from this address. Check it, and that remote management is on at the server.")
     } else if e.contains("unknown command") {
         t("גרסת RdpGuard בשרת ישנה מדי. עדכן אותה שם.", "RdpGuard on the server is too old. Update it there.")
     } else {
@@ -257,7 +257,7 @@ impl Remote {
     fn access_card(&self, cx: &mut Context<Self>) -> Div {
         let remote = self.store.read(cx).link.is_some();
         let title = if remote {
-            t("שליטה מרחוק בשרת", "Remote control of the server")
+            t("ניהול מרחוק בשרת", "Remote management of the server")
         } else {
             t("שליטה במחשב הזה", "Control of this computer")
         };
@@ -279,7 +279,7 @@ impl Remote {
             let weak = weak.clone();
             let (title, body, ok) = if on {
                 (
-                    t("לכבות את השליטה מרחוק?", "Turn off remote control?"),
+                    t("לכבות את הניהול מרחוק?", "Turn off remote management?"),
                     if remote {
                         t("שרת ה-SSH ייעצר והחיבור הזה יתנתק. להפעלה מחדש צריך לגשת לשרת עצמו.", "The SSH server stops and this connection drops. Turning it on again needs access to the server itself.")
                     } else {
@@ -308,7 +308,7 @@ impl Remote {
         )
             .children(error)
             .when(on && !v.running, |c| {
-                c.child(kit::banner(Tone::Warn, t("שרת ה-SSH לא פועל", "The SSH server is not running"), Some(t("כבה והפעל מחדש את השליטה מרחוק.", "Turn remote control off and on again."))))
+                c.child(kit::banner(Tone::Warn, t("שרת ה-SSH לא פועל", "The SSH server is not running"), Some(t("כבה והפעל מחדש את הניהול מרחוק.", "Turn remote management off and on again."))))
             })
             .when(on, |c| {
                 let address = v.address.clone().unwrap_or_else(|| v.computer.clone());
@@ -326,8 +326,8 @@ impl Remote {
                 c.child(kit::stack(rows))
             })
             .child(kit::note(t(
-                "טווח הרשת הביתית נקבע בהגדרות. לשליטה מחוץ לבית אפשר להשתמש בבוט הטלגרם שלמטה.",
-                "The home network range is set in Settings. From outside, use the Telegram bot below.",
+                "טווח הרשת הביתית נקבע במסך \"פתיחת גישה\". לשליטה מחוץ לבית אפשר להשתמש בבוט הטלגרם שלמטה.",
+                "The home network range is set on the Open access page. From outside, use the Telegram bot below.",
             )))
     }
 }
@@ -344,16 +344,16 @@ fn ask_trust(this: WeakEntity<Remote>, target: Target, key: HostKey, cx: &mut Ap
         (
             t("זהות השרת השתנתה!", "The server's identity has changed!"),
             t(
-                format!("המפתח של {} שונה מזה שאישרת בעבר. זה קורה אחרי התקנה מחדש של השרת, אבל גם כשמחשב אחר מתחזה אליו. המשך רק אם זו טביעת האצבע שמופיעה במסך \"שליטה מרחוק\" בשרת עצמו: {}", ltr(&host), ltr(&print)),
-                format!("The key of {host} differs from the one you approved. That happens after the server is reinstalled, but also when another computer poses as it. Continue only if the \"Remote control\" page on the server itself shows this fingerprint: {print}"),
+                format!("המפתח של {} שונה מזה שאישרת בעבר. זה קורה אחרי התקנה מחדש של השרת, אבל גם כשמחשב אחר מתחזה אליו. המשך רק אם זו טביעת האצבע שמופיעה במסך \"ניהול מרחוק\" בשרת עצמו: {}", ltr(&host), ltr(&print)),
+                format!("The key of {host} differs from the one you approved. That happens after the server is reinstalled, but also when another computer poses as it. Continue only if the \"Remote management\" page on the server itself shows this fingerprint: {print}"),
             ),
         )
     } else {
         (
             t(format!("להתחבר ל-{} בפעם הראשונה?", ltr(&host)), format!("Connect to {host} for the first time?")),
             t(
-                format!("ודא שזו טביעת האצבע שמופיעה במסך \"שליטה מרחוק\" בשרת עצמו: {}. הסיסמה תישלח רק אחרי האישור.", ltr(&print)),
-                format!("Check that the \"Remote control\" page on the server itself shows this fingerprint: {print}. The password is sent only after you approve."),
+                format!("ודא שזו טביעת האצבע שמופיעה במסך \"ניהול מרחוק\" בשרת עצמו: {}. הסיסמה תישלח רק אחרי האישור.", ltr(&print)),
+                format!("Check that the \"Remote management\" page on the server itself shows this fingerprint: {print}. The password is sent only after you approve."),
             ),
         )
     };
@@ -373,7 +373,7 @@ impl Render for Remote {
             None => self.form(cx),
         };
         let body = kit::groups().child(first).when(running, |d| d.child(self.access_card(cx)).child(self.telegram.clone()));
-        kit::page("remote", t("שליטה מרחוק", "Remote control"), None, body)
+        kit::page("remote", t("ניהול מרחוק", "Remote management"), None, body)
     }
 }
 

@@ -4,8 +4,8 @@
 
 ### RdpGuard
 
-**Time-windowed Remote Desktop access control for Windows.**<br>
-Keeps RDP closed by default, opens it to the addresses you choose for as long as you choose, then closes it again. It works through the Windows Firewall rules you already have, and is driven from a desktop app, a command line or a Telegram bot.
+**Remote Desktop management and security for Windows.**<br>
+Keeps RDP closed by default, opens it to the addresses you choose for as long as you choose, then closes it again. It also manages the RDP server's settings, users and connections, and bans password guessers. It works through the Windows Firewall rules you already have, and is driven from a desktop app, a command line or a Telegram bot.
 
 <br>
 
@@ -16,7 +16,7 @@ Keeps RDP closed by default, opens it to the addresses you choose for as long as
 
 <br><br>
 
-![Version](https://img.shields.io/badge/Version-1.1.6-555555?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.2.1-555555?style=flat-square)
 ![Language](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10+_x64-0088CC?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Hebrew_RTL_and_English-6E56CF?style=flat-square)
@@ -25,10 +25,10 @@ Keeps RDP closed by default, opens it to the addresses you choose for as long as
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-en-dark.png">
-  <img src="docs/screenshots/home-en-light.png" width="820" alt="RdpGuard home screen: access is open to the whitelist and closes in 41 minutes">
+  <img src="docs/screenshots/home-en-light.png" width="820" alt="RdpGuard overview: access is open to the whitelist and closes in 41 minutes">
 </picture>
 
-<sub>The home screen, in demo mode with sample data.</sub>
+<sub>The overview, in demo mode with sample data.</sub>
 
 </div>
 
@@ -217,7 +217,7 @@ Run `rdpguard` with no arguments for the desktop app, where you can do the same.
 
 ## 🎮 Interactive Workflow
 
-**Desktop app.** The home page says in one sentence who can connect right now, read from the firewall rules themselves. The other pages are Allowed addresses, Bans, Signed in, RDP server, Remote control, Settings, Health check and Logs. Closing the window hides it to the tray; starting RdpGuard again brings the same window back.
+**Desktop app.** The overview says in one sentence who can connect right now, read from the firewall rules themselves, and shows who is signed in, the server's health and the bans. The other pages are Open access, Allowed addresses, Bans, Connections, RDP settings, Remote management, Settings, Health check and Logs. Closing the window hides it to the tray; starting RdpGuard again brings the same window back.
 
 **Command line.** Scopes are `close`, `all`, `whitelist`, `local` and `local+whitelist`.
 
@@ -243,13 +243,13 @@ Run `rdpguard` with no arguments for the desktop app, where you can do the same.
 | `lockout [<attempts> <lock-min> <reset-min>]` | Windows account lockout policy |
 | `rdpusers [add <name>]`, `rdpusers remove <name>` | Members of Remote Desktop Users |
 | `licensing` | RDS licensing state (Windows Server) |
-| `ssh [on]`, `ssh off` | Remote control from the home network |
+| `ssh [on]`, `ssh off` | Remote management from the home network |
 | `logs [n]`, `diag` | Recent log lines, firewall diagnostics as JSON |
 | `service <install, uninstall, start, stop or status>` | Manage the service |
 
 `rdpguard help` lists every field that `rdp set` accepts.
 
-**Telegram bot.** Turn it on in the app under Remote control, with a bot token and the allowed chat IDs. It accepts:
+**Telegram bot.** Turn it on in the app under Remote management, with a bot token and the allowed chat IDs. It accepts:
 
 ```
 /status   /open <scope> <minutes>   /close   /default   /lockdown confirm
@@ -280,7 +280,7 @@ The setup program installs to Program Files, adds `rdpguard` to the PATH and, un
 > Stopping or uninstalling the service leaves RDP limited to the "always allowed" list, or fully closed during a lockdown. If no scope was ever applied, the rules are left as they were.
 > After uninstalling, set the scope of the Remote Desktop rules yourself in Windows Firewall.
 
-**Remote control of a server.** Turn it on at the server, on the Remote control page or with `rdpguard ssh on`. The first time, Windows may download its OpenSSH Server. Then connect from the app on the other PC with a server administrator's user name, and a password or an SSH key.
+**Remote management of a server.** Turn it on at the server, on the Remote management page or with `rdpguard ssh on`. The first time, Windows may download its OpenSSH Server. Then connect from the app on the other PC with a server administrator's user name, and a password or an SSH key.
 
 While it is on, SSH from outside the local network is blocked, including SSH you already used, and any Windows user of the server can sign in over SSH from inside it. Turning it off stops `sshd`. Uninstalling RdpGuard leaves `sshd` and its two firewall rules in place, so turn remote control off first if you do not want them.
 
@@ -311,7 +311,7 @@ docs/                    design notes and pictures
 
 ## 🔧 Configuration Matrix
 
-Change settings in the app: the Telegram ones under Remote control, the rest under Settings. They are stored in `%ProgramData%\RdpGuard\Settings.json`, which only SYSTEM and administrators can open.
+Change settings in the app: the normal state and the local range under Open access, automatic banning under Bans, the Telegram ones under Remote management, the rest under Settings. They are stored in `%ProgramData%\RdpGuard\Settings.json`, which only SYSTEM and administrators can open.
 
 | Key | What it does | Default |
 |---|---|---|
@@ -368,8 +368,8 @@ The icon is drawn in `crates/rdpguard/icons/*.svg`. After editing it, run `pytho
 - Only one window can be active or scheduled at a time.
 - Automatic banning needs a source address in the logon event. Events without one are skipped.
 - At most 1,000 bans are kept. The oldest temporary bans are dropped first.
-- Remote control works from the local network only. From elsewhere, use the Telegram bot.
-- Remote control has not yet been tested end to end against a live Windows OpenSSH Server.
+- Remote management works from the local network only. From elsewhere, use the Telegram bot.
+- Remote management has not yet been tested end to end against a live Windows OpenSSH Server.
 - Do not run it beside RdpWatcher or RdpScopeToggler, which rewrite the same rules. The app detects their services and offers to remove them.
 
 ## 📜 License & Credits

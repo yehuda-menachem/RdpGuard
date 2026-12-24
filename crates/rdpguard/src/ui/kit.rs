@@ -885,9 +885,9 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
             .when(page == Page::Bans && bans > 0, |d| d.child(small(bans.to_string())))
     };
     let mut items = col().w_full().gap(px(2.));
-    for (n, part) in super::nav_groups().into_iter().enumerate() {
-        if n > 0 {
-            items = items.child(div().w_full().px(px(th::S_12)).py(px(6.)).child(div().h(px(1.)).bg(th::line_strong()).opacity(0.6)));
+    for (heading, part) in super::nav_groups() {
+        if !heading.is_empty() {
+            items = items.child(row().w_full().px(px(th::S_12)).pt(px(th::S_12)).pb(px(th::S_4)).child(small(heading)));
         }
         items = items.children(part.into_iter().map(|(p, i, l)| nav(p, i, l)));
     }
@@ -900,13 +900,14 @@ pub(super) fn sidebar(current: Page, bans: usize, running: bool, cx: &mut Contex
         .child(
             col().w_full().px(px(th::S_12)).pt(px(th::S_8)).pb(px(th::S_16)).child(strong("RdpGuard")).child(small(computer)),
         )
-        .child(items)
-        .child(div().flex_1())
+        // Scrolls when the window is too short for every page.
+        .child(div().id("nav").w_full().flex_1().min_h(px(0.)).overflow_y_scroll().child(items))
         .child(
             row()
                 .items_center()
                 .gap(px(th::S_12))
                 .px(px(th::S_12))
+                .pt(px(th::S_8))
                 .child(icon(if running { Icon::Success } else { Icon::Error }, 18., if running { th::ok() } else { th::danger() }))
                 .child(small(if running {
                     t("השירות פועל", "Service running")

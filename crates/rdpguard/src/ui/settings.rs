@@ -1,8 +1,9 @@
-//! Settings: language, default access state, local range, brute-force protection,
-//! service removal and About. One Save button validates and sends everything. The Telegram bot's
-//! settings are on the remote control page (`telegram`).
+//! RdpGuard's own settings, edited in three places (`Part`): the Settings page (language, warning,
+//! About, service removal), the Open access page (normal state, local range) and the Bans page
+//! (automatic banning). Each part saves only its own fields. The Telegram bot's settings are on the
+//! remote management page (`telegram`).
 
-use super::home::scope_name;
+use super::access::scope_name;
 use super::kit::{self, Icon, MenuItem, Setting, Variant, row};
 use super::text_input::TextInput;
 use super::{Store, ToastKind, call, confirm, store, t, theme as th, toast};
@@ -83,7 +84,33 @@ fn outcome_text(o: ApplyDefaultOutcome) -> SharedString {
 
 // ---------------------------------------------------------------- page
 
+impl Part {
+    /// Copy this part's fields from `from`, and leave the rest of `to` alone.
+    fn put(self, to: &mut Settings, from: &Settings) {
+        match self {
+            Part::General => {
+                to.language = from.language.clone();
+                to.suppress_internet_warning = from.suppress_internet_warning;
+            }
+            Part::Access => {
+                to.default_state = from.default_state;
+                to.local_network_range = from.local_network_range.clone();
+            }
+            Part::Bans => to.brute_force = from.brute_force.clone(),
+        }
+    }
+}
+
+/// Which of the settings an instance shows and saves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    General,
+    Access,
+    Bans,
+}
+
 pub struct SettingsPage {
+    part: Part,
     store: Entity<Store>,
     /// Last settings read from (or saved to) the service; unknown to the form = kept as is.
     base: Option<Settings>,
@@ -96,7 +123,7 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(part: Part, cx: &mut Context<Self>) -> Self {
         let store = store(cx);
         cx.observe(&store, |this: &mut Self, store, cx| {
             if this.base.is_none()
@@ -110,6 +137,7 @@ impl SettingsPage {
         let d = Settings::default();
         let inputs = Inputs::new(cx);
         let mut this = SettingsPage {
+            part,
             store: store.clone(),
             base: None,
             load_error: None,
@@ -158,18 +186,27 @@ impl SettingsPage {
         let Some(mut s) = self.base.clone() else {
             return Err(t("ההגדרות עדיין לא נטענו מהשירות.", "The settings have not been loaded from the service yet."));
         };
+        self.part.put(&mut s, &self.typed(cx)?);
+        Ok(s)
+    }
+
+    /// This part's fields as they are in the form; the other fields are defaults.
+    fn typed(&self, cx: &App) -> Result<Settings, SharedString> {
+        let mut s = Settings { language: self.language.clone(), default_state: self.default_state, suppress_internet_warning: self.suppress, ..Default::default() };
         let [range, threshold, window, ban] = self.inputs.texts(cx);
-        if let Some(e) = range_error(&range) {
-            return Err(e);
+        if self.part == Part::Access {
+            if let Some(e) = range_error(&range) {
+                return Err(e);
+            }
+            s.local_network_range = range.trim().to_string();
+        }
+        if self.part != Part::Bans {
+            return Ok(s);
         }
         let label = |he: &str, en: &str, e: SharedString| t(format!("{he}: {e}"), format!("{en}: {e}"));
         let threshold = parse_num(&threshold, 1).map_err(|e| label("ניסיונות עד חסימה", "Failures before a ban", e))?;
         let window = parse_num(&window, 1).map_err(|e| label("בתוך", "Within", e))?;
         let ban = parse_num(&ban, 0).map_err(|e| label("אורך החסימה", "Ban for", e))?;
-        s.language = self.language.clone();
-        s.default_state = self.default_state;
-        s.suppress_internet_warning = self.suppress;
-        s.local_network_range = range.trim().to_string();
         s.brute_force.enabled = self.bf_enabled;
         s.brute_force.threshold = threshold;
         s.brute_force.window_minutes = window;
@@ -239,9 +276,17 @@ impl SettingsPage {
             th::set_dark(i == 1);
             window.refresh();
         });
+        let warn = kit::setting(t("אזהרה לפני פתיחה לכל האינטרנט", "Warn before opening to the whole internet"))
+            .icon(Icon::Warning)
+            .sub(t("עוצרת פתיחה בטעות. מומלץ להשאיר פועלת", "Stops opening by mistake. Best left on"))
+            .card(kit::toggle("warn-internet", !self.suppress).on_click(cx.listener(|this, _, _, cx| {
+                this.suppress = !this.suppress;
+                cx.notify();
+            })));
         kit::group(t("כללי", "General"))
             .child(kit::setting(t("שפה", "Language")).icon(Icon::Globe).sub(t("מתחלפת אחרי שמירה", "Changes after you save")).card(language))
             .child(kit::setting(t("מראה", "Appearance")).icon(Icon::Palette).sub(t("עד לסגירת התוכנה. בפתיחה היא לפי Windows", "Until the program closes. It starts in Windows' own mode")).card(theme))
+            .child(warn)
     }
 
     fn access(&self, cx: &mut Context<Self>) -> Div {
@@ -259,7 +304,7 @@ impl SettingsPage {
         );
         let range = self.inputs.range.read(cx).text().to_string();
         let exposed = (self.default_state == Scope::RemoteSystems).then(|| t("השרת יהיה חשוף לאינטרנט כל הזמן", "The server is exposed to the internet all the time"));
-        kit::group(t("גישה", "Access"))
+        kit::group(t("כשאין גישה זמנית", "Without temporary access"))
             .child(
                 kit::setting(t("המצב הרגיל", "Normal state"))
                     .icon(Icon::Shield)
@@ -282,15 +327,6 @@ impl SettingsPage {
                         .err(range_error(&range))
                         .card(div().w(px(270.)).child(self.inputs.range.clone())),
                 ),
-            )
-            .child(
-                kit::setting(t("אזהרה לפני פתיחה לכל האינטרנט", "Warn before opening to the whole internet"))
-                    .icon(Icon::Warning)
-                    .sub(t("עוצרת פתיחה בטעות. מומלץ להשאיר פועלת", "Stops opening by mistake. Best left on"))
-                    .card(kit::toggle("warn-internet", !self.suppress).on_click(cx.listener(|this, _, _, cx| {
-                        this.suppress = !this.suppress;
-                        cx.notify();
-                    }))),
             )
     }
 
@@ -349,7 +385,7 @@ impl SettingsPage {
         kit::group(t("אודות", "About")).child(
             kit::setting("RdpGuard".into())
                 .icon(Icon::Info)
-                .sub(t("גישת RDP לזמן קצוב, דרך חומת האש של Windows", "Time-limited RDP access through the Windows Firewall"))
+                .sub(t("ניהול ואבטחה של שולחן עבודה מרוחק ב-Windows", "Remote Desktop management and security for Windows"))
                 .card(kit::para(t(format!("גרסה {version}"), format!("Version {version}")))),
         )
     }
@@ -358,13 +394,14 @@ impl SettingsPage {
 /// Send the validated settings; on success optionally apply the default, then reload the store
 /// (which also switches the UI language if it changed).
 ///
-/// The service takes the settings whole, so the Telegram part, which another page edits, is read
-/// again first: this form's copy of it may be old.
-fn commit(this: WeakEntity<SettingsPage>, mut s: Settings, apply: bool, cx: &mut App) {
+/// The service takes the settings whole, so they are read again first and only this part's fields
+/// are replaced: the form's copy of what other pages edit may be old.
+fn commit(this: WeakEntity<SettingsPage>, s: Settings, apply: bool, cx: &mut App) {
     call(cx, Request::GetSettings, move |r, cx| match r {
-        Ok(Response::Settings(now)) => {
-            s.telegram = now.telegram;
-            send(this, s, apply, cx)
+        Ok(Response::Settings(mut now)) => {
+            let Ok(part) = this.read_with(cx, |p, _| p.part) else { return };
+            part.put(&mut now, &s);
+            send(this, now, apply, cx)
         }
         Ok(_) => toast(cx, t("תשובה לא צפויה מהשירות", "Unexpected reply from the service"), ToastKind::Error),
         Err(e) => toast(cx, e, ToastKind::Error),
@@ -426,34 +463,62 @@ fn uninstall(cx: &mut App) {
 
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The one save button, beside the title: it lights up when there is something to save.
         let dirty = self.base.is_some() && self.build(cx).map_or(true, |s| Some(&s) != self.base.as_ref());
-        let actions = row()
+        let general = self.part == Part::General;
+        // The page has its save button beside the title; a part inside another page, under its rows,
+        // without the accent, which belongs to that page's own action.
+        let save = row()
             .items_center()
             .gap(px(th::S_12))
-            .when(dirty, |d| d.child(kit::small(t("יש שינויים שלא נשמרו", "Unsaved changes"))))
             .child(
-                kit::button("settings-save", t("שמור", "Save"), if dirty { Variant::Primary } else { Variant::Standard })
+                kit::button("settings-save", t("שמור", "Save"), if dirty && general { Variant::Primary } else { Variant::Standard })
                     .when(!dirty, kit::disabled)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if dirty {
                             this.save(false, cx)
                         }
                     })),
-            )
-            .into_any_element();
-        let body = kit::groups()
-            .children(
-                self.load_error
-                    .clone()
-                    .map(|e| kit::banner(kit::Tone::Bad, t("שגיאה בטעינת ההגדרות", "Could not load the settings"), Some(e))),
-            )
-            .child(self.general(cx))
-            .child(self.access(cx))
-            .child(self.brute_force(cx))
-            .child(self.about(cx))
-            // Removing the service works on this computer only.
-            .when(self.store.read(cx).link.is_none(), |d| d.child(Self::danger_zone(cx)));
-        kit::page_with_pinned_title("settings", t("הגדרות", "Settings"), Some(actions), body)
+            );
+        let unsaved = dirty.then(|| kit::small(t("יש שינויים שלא נשמרו", "Unsaved changes")));
+        let error = self
+            .load_error
+            .clone()
+            .map(|e| kit::banner(kit::Tone::Bad, t("שגיאה בטעינת ההגדרות", "Could not load the settings"), Some(e)));
+        let rows = match self.part {
+            Part::General => {
+                let body = kit::groups()
+                    .children(error)
+                    .child(self.general(cx))
+                    .child(self.about(cx))
+                    // Removing the service works on this computer only.
+                    .when(self.store.read(cx).link.is_none(), |d| d.child(Self::danger_zone(cx)));
+                let actions = row().items_center().gap(px(th::S_12)).children(unsaved).child(save).into_any_element();
+                return kit::page_with_pinned_title("settings", t("הגדרות", "Settings"), Some(actions), body);
+            }
+            Part::Access => self.access(cx),
+            Part::Bans => self.brute_force(cx),
+        };
+        kit::groups().children(error).child(rows.child(row().items_center().gap(px(th::S_12)).pt(px(th::S_8)).child(div().flex_1()).children(unsaved).child(save)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_saves_only_its_own_fields() {
+        let mut form = Settings { language: "en".into(), suppress_internet_warning: true, default_state: Scope::RemoteSystems, local_network_range: "10.0.0.0/8".into(), ..Default::default() };
+        form.brute_force.threshold = 99;
+        form.telegram.allowed_chat_ids = vec![1];
+        let d = Settings::default();
+        let saved = |p: Part| {
+            let mut now = d.clone();
+            p.put(&mut now, &form);
+            now
+        };
+        assert_eq!(saved(Part::General), Settings { language: "en".into(), suppress_internet_warning: true, ..d.clone() });
+        assert_eq!(saved(Part::Access), Settings { default_state: Scope::RemoteSystems, local_network_range: "10.0.0.0/8".into(), ..d.clone() });
+        assert_eq!(saved(Part::Bans), Settings { brute_force: form.brute_force.clone(), ..d.clone() });
     }
 }

@@ -12,6 +12,7 @@ pub mod kit;
 pub mod text_input;
 pub mod theme;
 
+mod access;
 mod bans;
 mod diag;
 mod gate;
@@ -62,6 +63,7 @@ pub fn t(he: impl AsRef<str>, en: impl AsRef<str>) -> SharedString {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
+    Access,
     Lists,
     Sessions,
     Rdp,
@@ -457,6 +459,7 @@ pub fn load_settings(cx: &mut App) {
 struct Root {
     store: Entity<Store>,
     home: Entity<home::Home>,
+    access: Entity<access::Access>,
     lists: Entity<lists::Lists>,
     sessions: Entity<sessions::Sessions>,
     rdp: Entity<rdp::Rdp>,
@@ -490,11 +493,12 @@ impl Root {
             if this.epoch != epoch {
                 this.epoch = epoch;
                 this.home = cx.new(home::Home::new);
+                this.access = cx.new(access::Access::new);
                 this.lists = cx.new(lists::Lists::new);
                 this.sessions = cx.new(sessions::Sessions::new);
                 this.rdp = cx.new(rdp::Rdp::new);
                 this.bans = cx.new(bans::Bans::new);
-                this.settings = cx.new(settings::SettingsPage::new);
+                this.settings = cx.new(|cx| settings::SettingsPage::new(settings::Part::General, cx));
                 this.diag = cx.new(diag::Diag::new);
                 this.logs = cx.new(logs::Logs::new);
                 this.remote = cx.new(remote::Remote::new);
@@ -504,11 +508,12 @@ impl Root {
         .detach();
         Root {
             home: cx.new(home::Home::new),
+            access: cx.new(access::Access::new),
             lists: cx.new(lists::Lists::new),
             sessions: cx.new(sessions::Sessions::new),
             rdp: cx.new(rdp::Rdp::new),
             bans: cx.new(bans::Bans::new),
-            settings: cx.new(settings::SettingsPage::new),
+            settings: cx.new(|cx| settings::SettingsPage::new(settings::Part::General, cx)),
             diag: cx.new(diag::Diag::new),
             logs: cx.new(logs::Logs::new),
             remote: cx.new(remote::Remote::new),
@@ -528,6 +533,7 @@ impl Root {
     fn page_view(&self, page: Page) -> AnyView {
         match page {
             Page::Home => self.home.clone().into(),
+            Page::Access => self.access.clone().into(),
             Page::Lists => self.lists.clone().into(),
             Page::Sessions => self.sessions.clone().into(),
             Page::Rdp => self.rdp.clone().into(),
@@ -540,21 +546,33 @@ impl Root {
     }
 }
 
-/// The sidebar: who gets in, the server itself, the program. Page titles repeat these names.
-pub fn nav_groups() -> [Vec<(Page, Icon, SharedString)>; 3] {
+type NavItem = (Page, Icon, SharedString);
+
+/// The sidebar: each part's heading (empty for the first) and pages. Page titles repeat these names.
+pub fn nav_groups() -> [(SharedString, Vec<NavItem>); 4] {
     [
-        vec![
-            (Page::Home, Icon::Home, t("ראשי", "Home")),
-            (Page::Lists, Icon::List, t("כתובות מורשות", "Allowed addresses")),
-            (Page::Bans, Icon::Block, t("חסימות", "Bans")),
-            (Page::Sessions, Icon::People, t("מחוברים", "Signed in")),
-        ],
-        vec![(Page::Rdp, Icon::Server, t("שרת RDP", "RDP server")), (Page::Remote, Icon::Monitor, t("שליטה מרחוק", "Remote control"))],
-        vec![
-            (Page::Settings, Icon::Sliders, t("הגדרות", "Settings")),
-            (Page::Diagnostics, Icon::Pulse, t("בדיקת תקינות", "Health check")),
-            (Page::Logs, Icon::Page, t("יומנים", "Logs")),
-        ],
+        (SharedString::default(), vec![(Page::Home, Icon::Home, t("סקירה", "Overview"))]),
+        (
+            t("גישה והגנה", "Access and protection"),
+            vec![
+                (Page::Access, Icon::Unlock, t("פתיחת גישה", "Open access")),
+                (Page::Lists, Icon::List, t("כתובות מורשות", "Allowed addresses")),
+                (Page::Bans, Icon::Block, t("חסימות", "Bans")),
+            ],
+        ),
+        (
+            t("השרת", "Server"),
+            vec![(Page::Sessions, Icon::People, t("חיבורים", "Connections")), (Page::Rdp, Icon::Server, t("הגדרות RDP", "RDP settings"))],
+        ),
+        (
+            t("התוכנה", "Program"),
+            vec![
+                (Page::Remote, Icon::Monitor, t("ניהול מרחוק", "Remote management")),
+                (Page::Settings, Icon::Sliders, t("הגדרות", "Settings")),
+                (Page::Diagnostics, Icon::Pulse, t("בדיקת תקינות", "Health check")),
+                (Page::Logs, Icon::Page, t("יומנים", "Logs")),
+            ],
+        ),
     ]
 }
 
@@ -754,8 +772,9 @@ pub fn run() {
         }
     };
     gpui_platform::application().run(move |cx: &mut App| {
-        // RDPGUARD_PAGE=lists|sessions|bans|settings|diag|logs opens that page first (dev screenshots).
+        // RDPGUARD_PAGE=access|lists|sessions|rdp|bans|settings|diag|logs|remote opens that page first (dev screenshots).
         let first_page = match std::env::var("RDPGUARD_PAGE").unwrap_or_default().as_str() {
+            "access" => Page::Access,
             "lists" => Page::Lists,
             "sessions" => Page::Sessions,
             "rdp" => Page::Rdp,

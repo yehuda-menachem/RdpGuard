@@ -4,10 +4,11 @@
 
 use super::kit::{self, Icon, Spot, Tone, Variant, col, row};
 use super::text_input::TextInput;
-use super::{ToastKind, call, confirm, refresh, t, theme as th, toast};
+use super::{Page, ToastKind, call, confirm, refresh, store, t, theme as th, toast};
 use gpui::{Context, Entity, Focusable, Hsla, SharedString, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::model::Client;
+use rdpguard_core::service::ServiceStatus;
 use rdpguard_core::validate::is_valid_ipv4;
 use std::collections::{HashMap, HashSet};
 
@@ -43,10 +44,10 @@ pub struct Lists {
     loading: bool,
     saving: bool,
     error: Option<SharedString>,
+    was_visible: bool,
 }
 
-const ADDR_W: f32 = 200.;
-const OPEN_W: f32 = 116.;
+const OPEN_W: f32 = 96.;
 const REMOVE_W: f32 = 64.;
 
 impl Lists {
@@ -56,11 +57,22 @@ impl Lists {
             loaded: [Vec::new(), Vec::new()],
             rows: [Vec::new(), Vec::new()],
             next_id: 0,
-            loading: true,
+            loading: false,
             saving: false,
             error: None,
+            was_visible: false,
         };
-        this.load(cx);
+        // Every visit shows the lists as they are now (the CLI and other computers change them too).
+        cx.observe(&store(cx), |this, store, cx| {
+            let s = store.read(cx);
+            let visible = s.page == Page::Lists && s.service == ServiceStatus::Running;
+            if visible && !this.was_visible && !this.saving {
+                this.load([false; 2], cx);
+            }
+            this.was_visible = visible;
+        })
+        .detach();
+        this.load([false; 2], cx);
         this
     }
 
@@ -90,7 +102,8 @@ impl Lists {
         self.loaded[tab.index()] = list;
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
+    /// Read both lists. A tab with unsaved changes keeps them, unless `replace` says otherwise.
+    fn load(&mut self, replace: [bool; 2], cx: &mut Context<Self>) {
         self.loading = true;
         cx.notify();
         let this = cx.weak_entity();
@@ -100,8 +113,11 @@ impl Lists {
                 match r {
                     Ok(Response::Lists { white_list, always_on }) => {
                         l.error = None;
-                        l.reset_tab(Tab::White, white_list, cx);
-                        l.reset_tab(Tab::Always, always_on, cx);
+                        for (tab, list) in [(Tab::White, white_list), (Tab::Always, always_on)] {
+                            if replace[tab.index()] || !l.is_dirty(tab, cx) {
+                                l.reset_tab(tab, list, cx);
+                            }
+                        }
                     }
                     Ok(_) => l.error = Some(t("תשובה לא צפויה מהשירות.", "Unexpected reply from the service.")),
                     Err(e) => l.error = Some(e.into()),
@@ -111,20 +127,21 @@ impl Lists {
         });
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        if !self.is_dirty(Tab::White, cx) && !self.is_dirty(Tab::Always, cx) {
-            self.load(cx);
-            return;
-        }
+    /// Drop the open tab's unsaved changes.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab;
         let this = cx.weak_entity();
         confirm(
             cx,
             t("לבטל את השינויים?", "Discard changes?"),
-            t("שינויים שלא נשמרו ברשימות יאבדו.", "Unsaved changes to the lists will be lost."),
-            t("טען מחדש", "Reload"),
+            t("שינויים שלא נשמרו ברשימה הזו יאבדו.", "Unsaved changes to this list will be lost."),
+            t("בטל שינויים", "Discard"),
             true,
             move |_, cx| {
-                let _ = this.update(cx, |l, cx| l.load(cx));
+                let _ = this.update(cx, |l, cx| {
+                    l.reset_tab(tab, l.loaded[tab.index()].clone(), cx);
+                    cx.notify();
+                });
             },
         );
     }
@@ -232,6 +249,7 @@ impl Lists {
         // the write landed so the GetLists cannot overtake it.
         let this = cx.weak_entity();
         call(cx, req, move |r, cx| {
+            let saved = r.is_ok();
             match r {
                 Ok(_) => toast(cx, t("נשמר", "Saved"), ToastKind::Ok),
                 Err(e) => toast(cx, e, ToastKind::Error),
@@ -239,7 +257,11 @@ impl Lists {
             refresh(cx);
             let _ = this.update(cx, |l, cx| {
                 l.saving = false;
-                l.load(cx);
+                // A refused list stays as typed, and so does the other tab's draft.
+                if saved {
+                    l.load([tab == Tab::White, tab == Tab::Always], cx);
+                }
+                cx.notify();
             });
         });
     }
@@ -301,8 +323,8 @@ impl Lists {
         let header = row()
             .gap(px(th::S_12))
             .px(px(th::S_4))
-            .child(div().w(px(ADDR_W)).flex_none().child(label(t("כתובת IP", "IP address"))))
-            .child(div().flex_1().min_w(px(0.)).child(label(t("שם", "Name"))))
+            .child(address_cell().child(label(t("כתובת IP", "IP address"))))
+            .child(name_cell().child(label(t("שם", "Name"))))
             .when(always, |d| {
                 d.child(div().w(px(OPEN_W)).flex_none().child(row().child(kit::small(t("מורשה", "Allowed")))))
             })
@@ -315,8 +337,8 @@ impl Lists {
                 let line = row()
                     .gap(px(th::S_12))
                     .items_center()
-                    .child(div().w(px(ADDR_W)).flex_none().child(outline(err.is_some(), r.address.clone())))
-                    .child(div().flex_1().min_w(px(0.)).child(outline(false, r.name.clone())))
+                    .child(address_cell().child(outline(err.is_some(), r.address.clone())))
+                    .child(name_cell().child(outline(false, r.name.clone())))
                     .when(always, |d| {
                         d.child(
                             row().w(px(OPEN_W)).flex_none().child(
@@ -326,7 +348,7 @@ impl Lists {
                         )
                     })
                     .child(
-                        div().w(px(REMOVE_W)).flex_none().flex().justify_center().child(
+                        row().w(px(REMOVE_W)).flex_none().child(div().flex_1()).child(
                             remove_button(SharedString::from(format!("list-remove-{id}")))
                                 .on_click(cx.listener(move |this, _, _, cx| this.remove_row(tab, id, cx))),
                         ),
@@ -340,8 +362,20 @@ impl Lists {
                     .children(err.map(|e| row().px(px(11.)).child(kit::small(e).text_color(th::danger()))))
             })
             .collect();
-        kit::card().p(px(th::S_12)).gap(px(th::S_8)).child(header).children(lines)
+        let add = kit::button("lists-add", t("הוסף כתובת", "Add address"), Variant::Standard)
+            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx)));
+        // Under the last line, where the new one appears.
+        kit::card().p(px(th::S_12)).gap(px(th::S_8)).child(header).children(lines).child(row().px(px(th::S_4)).pt(px(th::S_4)).child(add))
     }
+}
+
+/// The two text columns share the line's free room, so it has no hole in it.
+fn address_cell() -> gpui::Div {
+    div().flex_grow(1.).flex_shrink(1.).flex_basis(px(0.)).min_w(px(0.))
+}
+
+fn name_cell() -> gpui::Div {
+    div().flex_grow(1.5).flex_shrink(1.).flex_basis(px(0.)).min_w(px(0.))
 }
 
 /// "Remove" that turns danger on hover, so the destructive meaning shows before the click.
@@ -375,7 +409,7 @@ fn outline(bad: bool, input: Entity<TextInput>) -> gpui::Div {
 
 impl Render for Lists {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A button on the home page leads to one of the two lists.
+        // A button on another page leads to one of the two lists.
         match kit::spotted() {
             Some(Spot::Whitelist) => self.tab = Tab::White,
             Some(Spot::AlwaysAllowed) => self.tab = Tab::Always,
@@ -413,10 +447,12 @@ impl Render for Lists {
             .items_center()
             .gap(px(th::S_8))
             .when(dirty, |d| d.child(kit::small(t("יש שינויים שלא נשמרו", "Unsaved changes"))))
-            .child(
-                kit::button("lists-reload", t("טען מחדש", "Reload"), Variant::Standard)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
+            .when(dirty && !self.saving, |d| {
+                d.child(
+                    kit::button("lists-discard", t("בטל שינויים", "Discard"), Variant::Standard)
+                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                )
+            })
             .child(
                 // Primary only when there is something to save; otherwise it reads as done.
                 kit::button("lists-save", t("שמור", "Save"), if dirty { Variant::Primary } else { Variant::Standard })
@@ -427,10 +463,6 @@ impl Render for Lists {
                         }
                     })),
             );
-        let toolbar = row().w_full().items_center().justify_between().gap(px(th::S_12)).child(tabs).child(
-            kit::button("lists-add", t("הוסף כתובת", "Add address"), Variant::Standard)
-                .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
-        );
         let first_load = self.loading && self.rows.iter().all(Vec::is_empty);
         let list = if first_load { kit::card().child(kit::empty(t("טוען…", "Loading…"))) } else { self.list_card(cx) };
         let body = col()
@@ -439,7 +471,7 @@ impl Render for Lists {
             .children(self.error.clone().map(|e| {
                 kit::banner(Tone::Bad, t("טעינת הרשימות נכשלה", "Could not load the lists"), Some(e)).w_full()
             }))
-            .child(toolbar)
+            .child(tabs)
             .child(kit::para(hint).w_full())
             .child(kit::spot(if tab == Tab::Always { Spot::AlwaysAllowed } else { Spot::Whitelist }, list.w_full()));
         kit::page("lists", t("כתובות מורשות", "Allowed addresses"), Some(actions.into_any_element()), body)

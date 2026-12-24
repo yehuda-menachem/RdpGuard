@@ -1,6 +1,7 @@
 //! Banned addresses: manual ban, the ban table with unban, reloaded every 10 seconds while shown.
 
 use super::kit::{self, Icon, Tone, Variant, ltr, row};
+use super::settings::{Part, SettingsPage};
 use super::text_input::TextInput;
 use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, theme as th, toast};
 use chrono::{DateTime, Local, Utc};
@@ -61,6 +62,9 @@ fn local(t: DateTime<Utc>) -> String {
 }
 
 pub struct Bans {
+    /// The rules of automatic banning are shown, not the list.
+    rules: bool,
+    settings: Entity<SettingsPage>,
     store: Entity<Store>,
     ip_in: Entity<TextInput>,
     /// None until the first reply.
@@ -108,7 +112,8 @@ impl Bans {
         });
         // Re-render per keystroke so the inline error and the button state stay live.
         cx.observe(&ip_in, |_, _, cx| cx.notify()).detach();
-        Bans { store, ip_in, list: None, error: None, seq: 0, inflight: false, was_visible: false }
+        let settings = cx.new(|cx| SettingsPage::new(Part::Bans, cx));
+        Bans { rules: false, settings, store, ip_in, list: None, error: None, seq: 0, inflight: false, was_visible: false }
     }
 
     /// This page is on screen (it is current and the service runs, so the gate is not shown).
@@ -253,6 +258,19 @@ impl Bans {
 
 impl Render for Bans {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match kit::spotted() {
+            Some(kit::Spot::BruteForce) => self.rules = true,
+            Some(kit::Spot::ActiveBans) => self.rules = false,
+            _ => {}
+        }
+        let this = cx.weak_entity();
+        let tabs = kit::tabs("bans-tab", vec![t("כתובות חסומות", "Banned addresses"), t("חסימה אוטומטית", "Automatic banning")], self.rules as usize, move |i, _, cx| {
+            kit::clear_spot();
+            let _ = this.update(cx, |b, cx| {
+                b.rules = i == 1;
+                cx.notify();
+            });
+        });
         let bf_off = self.store.read(cx).settings.as_ref().is_some_and(|s| !s.brute_force.enabled);
         let content = match &self.list {
             None if self.error.is_none() => kit::card().child(kit::empty(t("טוען…", "Loading…"))),
@@ -275,7 +293,8 @@ impl Render for Bans {
             )),
         };
         let body = kit::groups()
-            .when(bf_off, |d| {
+            .child(tabs)
+            .when(bf_off && !self.rules, |d| {
                 d.child(kit::banner(
                     Tone::Warn,
                     t("החסימה האוטומטית כבויה", "Automatic banning is off"),
@@ -284,11 +303,16 @@ impl Render for Bans {
                         "Addresses that try to guess passwords are not banned.",
                     )),
                 )
-                .child(kit::button("bans-settings", t("הגדרות", "Settings"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Settings, Some(kit::Spot::BruteForce), cx))))
+                .child(kit::button("bans-settings", t("לחסימה האוטומטית", "Automatic banning"), Variant::Standard).on_click(|_, _, cx| kit::go(Page::Bans, Some(kit::Spot::BruteForce), cx))))
             })
             .children(self.error.clone().map(|e| kit::banner(Tone::Bad, t("טעינת החסימות נכשלה", "Could not load bans"), Some(e))))
-            .child(self.ban_form(cx))
-            .child(kit::group(t("חסימות פעילות", "Active bans")).child(kit::spot(kit::Spot::ActiveBans, content)));
+            .map(|d| {
+                if self.rules {
+                    d.child(self.settings.clone())
+                } else {
+                    d.child(self.ban_form(cx)).child(kit::group(t("חסימות פעילות", "Active bans")).child(kit::spot(kit::Spot::ActiveBans, content)))
+                }
+            });
         kit::page("bans", t("חסימות", "Bans"), None, body)
     }
 }
