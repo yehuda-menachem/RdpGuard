@@ -210,6 +210,20 @@ pub struct SessionInfo {
     pub state: String,
 }
 
+/// One past or current RDP connection. A reconnect to the same session is a connection of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Connection {
+    /// DOMAIN\name.
+    pub user: String,
+    pub address: String,
+    pub start: DateTime<Utc>,
+    /// None while connected, or when Windows never logged the end (power loss).
+    pub end: Option<DateTime<Utc>>,
+    /// Ended by signing out, not only by disconnecting.
+    pub signed_out: bool,
+    pub active: bool,
+}
+
 /// One matched inbound RDP firewall rule, for diagnostics.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RuleInfo {

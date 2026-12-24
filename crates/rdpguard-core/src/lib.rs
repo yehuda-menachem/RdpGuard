@@ -3,6 +3,7 @@
 
 pub mod bruteforce;
 pub mod firewall;
+pub mod history;
 pub mod ipc;
 pub mod log;
 pub mod model;
@@ -10,6 +11,7 @@ pub mod paths;
 pub mod accounts;
 pub mod rdpconfig;
 pub mod rdpextras;
+pub mod rdpfile;
 pub mod reg;
 pub mod remote;
 pub mod service;

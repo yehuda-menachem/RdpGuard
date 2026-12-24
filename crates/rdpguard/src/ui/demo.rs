@@ -226,6 +226,22 @@ pub fn handle(req: Request) -> Result<Response, String> {
             SessionInfo { id: 65536, win_station: "RDP-Tcp".into(), state: "Listen".into(), ..Default::default() },
         ]),
         Request::Kick { .. } => Response::Ok,
+        Request::History => {
+            let row = |user: &str, address: &str, ago: i64, len: Option<i64>, signed_out: bool| {
+                let start = Utc::now() - chrono::Duration::minutes(ago);
+                Connection {
+                    user: format!("PC\\{user}"),
+                    address: address.into(),
+                    start,
+                    end: len.map(|m| start + chrono::Duration::minutes(m)),
+                    signed_out,
+                    active: len.is_none() && ago < 60,
+                }
+            };
+            let mut list = vec![row("admin", "84.229.10.4", 42, None, false), row("support", "203.0.113.7", 300, Some(95), true)];
+            list.extend((1..20).map(|d| row("backup-admin", "2001:db8:1:2::15", d * 1440, (d != 3).then_some(d * 7 - 7), d % 2 == 0)));
+            Response::History(list)
+        }
         Request::Bans => Response::Bans(f.bans.clone()),
         Request::Ban { ip } => {
             f.bans.push(Ban { ip, reason: "manual".into(), banned_at: Utc::now(), until: None, failures: 0 });

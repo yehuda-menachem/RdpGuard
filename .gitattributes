@@ -1,0 +1,3 @@
+# GitHub language bar: count only Rust. Later lines win.
+* linguist-detectable=false
+*.rs linguist-detectable

@@ -26,6 +26,8 @@ pub enum Request {
     SetSettings(Settings),
     Diagnostics,
     Sessions,
+    /// Recent RDP connections, newest first.
+    History,
     /// Disconnect (logoff=false) or log off (logoff=true) a session.
     Kick { id: u32, logoff: bool },
     Bans,
@@ -64,6 +66,7 @@ pub enum Response {
     Diagnostics(Diagnostics),
     ApplyDefault(ApplyDefaultOutcome),
     Sessions(Vec<SessionInfo>),
+    History(Vec<Connection>),
     Bans(Vec<Ban>),
     Logs(Vec<String>),
     RdpConfig(crate::rdpconfig::RdpConfigView),

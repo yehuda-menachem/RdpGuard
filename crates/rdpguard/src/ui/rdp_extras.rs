@@ -11,6 +11,7 @@ use rdpguard_core::accounts::LockoutPolicy;
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::rdpextras::{Licensing, RdpExtras, RdpExtrasView, ShadowMode};
 use rdpguard_core::service::ServiceStatus;
+use rdpguard_core::{paths, rdpfile};
 
 struct Inputs {
     idle: Entity<TextInput>,
@@ -23,6 +24,8 @@ struct Inputs {
     lk_duration: Entity<TextInput>,
     lk_window: Entity<TextInput>,
     user: Entity<TextInput>,
+    file_address: Entity<TextInput>,
+    file_user: Entity<TextInput>,
 }
 
 pub struct RdpExtrasPanel {
@@ -35,6 +38,8 @@ pub struct RdpExtrasPanel {
     error: Option<SharedString>,
     inputs: Inputs,
     was_visible: bool,
+    /// The address filled in by itself; anything else in the field was typed.
+    auto_address: String,
     /// A change is on its way to the service.
     busy: bool,
 }
@@ -79,6 +84,8 @@ impl RdpExtrasPanel {
             lk_duration: num("15", "15"),
             lk_window: num("15", "15"),
             user: num("שם משתמש", "User name"),
+            file_address: num("כתובת או שם מחשב", "Address or computer name"),
+            file_user: num("שם משתמש", "User name"),
         };
         RdpExtrasPanel {
             store,
@@ -90,11 +97,17 @@ impl RdpExtrasPanel {
             error: None,
             inputs,
             was_visible: false,
+            auto_address: String::new(),
             busy: false,
         }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        if self.inputs.file_address.read(cx).text() == self.auto_address {
+            self.auto_address = default_address(cx);
+            let a = self.auto_address.clone();
+            self.inputs.file_address.update(cx, |i, cx| i.set_text(a, cx));
+        }
         let this = cx.weak_entity();
         call(cx, Request::RdpExtras, move |r, cx| {
             let _ = this.update(cx, |s, cx| {
@@ -384,8 +397,11 @@ impl Render for RdpExtrasPanel {
             .map(|(i, u)| {
                 let w = weak.clone();
                 let name = u.clone();
+                let (w2, user) = (weak.clone(), u.clone());
+                let file = kit::button(("rdpx-user-file", i), t("קובץ חיבור", "Connection file"), Variant::Subtle)
+                    .on_click(move |_, _, cx| make_file(w2.clone(), Some(user.clone()), cx));
                 kit::setting(kit::ltr(u).into())
-                    .end(kit::button(("rdpx-user-rm", i), t("הסר", "Remove"), Variant::Subtle).on_click(move |_, _, cx| {
+                    .end(row().items_center().gap(px(th::S_4)).child(file).child(kit::button(("rdpx-user-rm", i), t("הסר", "Remove"), Variant::Subtle).on_click(move |_, _, cx| {
                         let w = w.clone();
                         let name = name.clone();
                         confirm(
@@ -399,7 +415,7 @@ impl Render for RdpExtrasPanel {
                             true,
                             move |_, cx| change_user(w.clone(), Request::RemoveRdpUser { name: name.clone() }, cx),
                         );
-                    }))
+                    })))
             })
             .collect();
         let w = weak.clone();
@@ -424,6 +440,21 @@ impl Render for RdpExtrasPanel {
             } else {
                 t("קבוצת Remote Desktop Users. מנהלי מערכת מורשים תמיד.", "The Remote Desktop Users group. Administrators are always allowed.")
             }));
+        let w = weak.clone();
+        let make = kit::button("rdpx-file", t("צור קובץ", "Create file"), Variant::Standard).on_click(move |_, _, cx| make_file(w.clone(), None, cx));
+        let files = kit::group(t("קובץ חיבור מוכן (RDP)", "Ready-made connection file (RDP)"))
+            .child(kit::stack(vec![
+                kit::setting(t("כתובת השרת", "Server address"))
+                    .sub(t("כפי שרואים אותו ממחשב אחר. מהאינטרנט: הכתובת החיצונית", "As other computers reach it. From the internet: the public address"))
+                    .end(div().w(px(260.)).child(self.inputs.file_address.clone())),
+                kit::setting(t("עבור משתמש", "For user"))
+                    .sub(t("ריק: השם יתבקש בחיבור", "Empty: the name is asked when connecting"))
+                    .end(row().items_center().gap(px(th::S_8)).child(div().w(px(200.)).child(self.inputs.file_user.clone())).child(make)),
+            ]))
+            .child(kit::note(t(
+                "הסיסמה לא נשמרת בקובץ. מי שמתחבר מסמן \"זכור אותי\" בפעם הראשונה, ו-Windows שומר אותה במחשב שלו לפי הכתובת. גם קובץ חדש לאותה כתובת ואותו משתמש ישתמש בה.",
+                "The password is not in the file. The user ticks \"Remember me\" the first time, and Windows keeps it on their computer by address. A new file for the same address and user uses it too.",
+            )));
         let i = &self.inputs;
         let lockout = kit::group(t("נעילת חשבון אחרי סיסמאות שגויות", "Lock an account after wrong passwords"))
             .child(kit::stack(vec![
@@ -519,8 +550,60 @@ impl Render for RdpExtrasPanel {
             )
             .children(licensing);
 
-        kit::groups().child(limits).child(sessions).child(redirection).child(program).child(sign_in).child(users).child(lockout).child(performance).child(service)
+        kit::groups().child(limits).child(sessions).child(redirection).child(program).child(sign_in).child(users).child(files).child(lockout).child(performance).child(service)
     }
+}
+
+/// The address of the server being controlled, else the one last used here, else this computer's name.
+fn default_address(cx: &App) -> String {
+    if let Some(l) = &store(cx).read(cx).link {
+        return l.target.host.clone();
+    }
+    let saved = if super::demo::enabled() { None } else { std::fs::read_to_string(paths::rdp_file_address()).ok() };
+    saved.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(super::computer_name)
+}
+
+/// Ask where to save, then write a connection file. `user` None takes the name typed in the field.
+fn make_file(this: WeakEntity<RdpExtrasPanel>, user: Option<String>, cx: &mut App) {
+    let Some(this) = this.upgrade() else { return };
+    let (address, user) = {
+        let s = this.read(cx);
+        (s.text(&s.inputs.file_address, cx).trim().to_string(), user.unwrap_or_else(|| s.text(&s.inputs.file_user, cx)))
+    };
+    let st = store(cx).read(cx);
+    let here = st.link.is_none() && !super::demo::enabled();
+    let Some(port) = st.status.as_ref().map(|s| s.rdp.port) else {
+        return toast(cx, t("מצב השרת עוד לא נטען. נסה שוב בעוד רגע.", "The server's state is not loaded yet. Try again in a moment."), ToastKind::Error);
+    };
+    let Ok(bytes) = rdpfile::build(&address, port, &user) else {
+        return toast(cx, t("כתובת השרת או שם המשתמש לא תקינים.", "The server address or the user name is not valid."), ToastKind::Error);
+    };
+    let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    let dir = Some(profile.join("Desktop")).filter(|d| d.is_dir()).unwrap_or(profile);
+    let chosen = cx.prompt_for_new_path(&dir, Some(&rdpfile::file_name(&address, &user)));
+    cx.spawn(async move |cx| {
+        let done = match chosen.await {
+            Ok(Ok(Some(mut path))) => {
+                if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rdp")) {
+                    path.as_mut_os_string().push(".rdp");
+                }
+                std::fs::write(&path, bytes).map_err(|e| e.to_string())
+            }
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            _ => return, // canceled
+        };
+        cx.update(|cx| match done {
+            Ok(()) => {
+                if here {
+                    // Only a convenience for next time.
+                    let _ = std::fs::write(paths::rdp_file_address(), &address);
+                }
+                toast(cx, t("קובץ החיבור נשמר.", "Connection file saved."), ToastKind::Ok)
+            }
+            Err(e) => toast(cx, t(format!("שמירת הקובץ נכשלה: {e}"), format!("Could not save the file: {e}")), ToastKind::Error),
+        });
+    })
+    .detach();
 }
 
 fn change_user(this: WeakEntity<RdpExtrasPanel>, req: Request, cx: &mut App) {

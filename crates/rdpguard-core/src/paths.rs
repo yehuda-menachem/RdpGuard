@@ -42,6 +42,10 @@ pub fn remote_access() -> PathBuf {
 pub fn rdp_pending() -> PathBuf {
     root().join("RdpPending.json")
 }
+/// The server address last used in a connection file made here.
+pub fn rdp_file_address() -> PathBuf {
+    root().join("RdpFileAddress.txt")
+}
 pub fn bans() -> PathBuf {
     root().join("Bans.json")
 }

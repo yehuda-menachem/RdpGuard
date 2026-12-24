@@ -21,6 +21,7 @@ USAGE: rdpguard <command> [args]   (run from an elevated terminal)
   whitelist|trusted add <ip> [name]
   whitelist|trusted remove <ip>
   sessions                        list Terminal Services sessions
+  history [n]                     recent RDP connections (default 30)
   kick <id> | logoff <id>         disconnect / log off a session
   bans | ban <ip> | unban <ip>
   logs [n]
@@ -33,6 +34,8 @@ USAGE: rdpguard <command> [args]   (run from an elevated terminal)
   rdp encryption low|client|high|fips
   rdp confirm                     keep a change; unconfirmed changes revert after 3 minutes
   rdp restart                     restart Remote Desktop Services (connections drop)
+  rdp file <path.rdp> <address> [user]
+                                  write a connection file (without a password)
   rdp extras                      session limits, redirection, hardening, performance
   rdp set <field> <value>         idle|disconnected|session <min|off>, end-on-limit on|off,
                                   single-session on|off, max-connections <n|off>,
@@ -119,6 +122,27 @@ fn exec(args: &[String]) -> Result<()> {
             if let Response::Diagnostics(d) = call_ok(&Request::Diagnostics)? {
                 println!("{}", serde_json::to_string_pretty(&d)?);
             }
+        }
+        ["history", rest @ ..] => {
+            let n: usize = match rest {
+                [] => 30,
+                [n] => n.parse().context("the number of rows must be a whole number")?,
+                _ => bail!("usage: history [n]"),
+            };
+            if let Response::History(list) = call_ok(&Request::History)? {
+                let local = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).format("%F %R").to_string();
+                println!("{:<17} {:<17} {:<28} ADDRESS", "FROM", "TO", "USER");
+                for c in list.iter().take(n) {
+                    let end = c.end.map_or(if c.active { "connected" } else { "unknown" }.to_string(), local);
+                    println!("{:<17} {:<17} {:<28} {}", local(c.start), end, c.user, c.address);
+                }
+            }
+        }
+        ["rdp", "file", path, address, user @ ..] => {
+            let Response::Status(s) = call_ok(&Request::Status)? else { bail!("unexpected reply") };
+            let bytes = rdpguard_core::rdpfile::build(address, s.rdp.port, &user.join(" "))?;
+            std::fs::write(path, bytes).with_context(|| format!("writing {path}"))?;
+            println!("OK");
         }
         ["rdp", "restart"] => ok(Request::RestartRdp)?,
         ["rdp", "extras"] => print_extras()?,

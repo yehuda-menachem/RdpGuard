@@ -7,10 +7,13 @@ use super::{Page, Store, ToastKind, call, confirm, is_rtl, refresh, store, t, th
 use gpui::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window, div, prelude::*, px};
 use rdpguard_core::ipc::{Request, Response};
 use rdpguard_core::service::ServiceStatus;
-use rdpguard_core::model::SessionInfo;
+use rdpguard_core::model::{Connection, SessionInfo};
+use chrono::Local;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_secs(3);
+/// Past connections shown before "Show all".
+const FEW: usize = 15;
 
 pub struct Sessions {
     store: Entity<Store>,
@@ -23,6 +26,9 @@ pub struct Sessions {
     /// Page shown and service running at the last store change.
     was_visible: bool,
     message: Entity<TextInput>,
+    /// Past connections, or why they could not be read. None until the first reply.
+    past: Option<Result<Vec<Connection>, SharedString>>,
+    all_past: bool,
 }
 
 impl Sessions {
@@ -32,6 +38,7 @@ impl Sessions {
         cx.observe(&store, |this, _, cx| {
             let visible = this.visible(cx);
             if visible && !this.was_visible {
+                this.load_past(cx);
                 this.reload(cx);
             }
             this.was_visible = visible;
@@ -53,7 +60,7 @@ impl Sessions {
         })
         .detach();
         let message = cx.new(|cx| TextInput::localized("כתוב הודעה…", "Write a message…", cx));
-        Sessions { store, list: None, error: None, seq: 0, inflight: false, was_visible: false, message }
+        Sessions { store, list: None, error: None, seq: 0, inflight: false, was_visible: false, message, past: None, all_past: false }
     }
 
     /// This page is on screen (it is current and the service runs, so the gate is not shown).
@@ -75,6 +82,11 @@ impl Sessions {
                 this.inflight = false;
                 match r {
                     Ok(Response::Sessions(list)) => {
+                        // Someone came or left: the history has a new line too.
+                        let key = |l: &[SessionInfo]| l.iter().map(|s| (s.id, s.state.clone(), s.client_address.clone())).collect::<Vec<_>>();
+                        if this.list.as_ref().is_some_and(|old| key(old) != key(&list)) {
+                            this.load_past(cx);
+                        }
                         this.list = Some(list);
                         this.error = None;
                     }
@@ -85,6 +97,52 @@ impl Sessions {
             })
             .ok();
         });
+    }
+
+    fn load_past(&mut self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        call(cx, Request::History, move |r, cx| {
+            this.update(cx, |this, cx| {
+                this.past = Some(match r {
+                    Ok(Response::History(list)) => Ok(list),
+                    Ok(_) => Err(t("תשובה לא צפויה מהשירות", "Unexpected reply from the service")),
+                    Err(e) => Err(e.into()),
+                });
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn history(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let group = kit::group(t("היסטוריית חיבורים", "Connection history"));
+        let list = match &self.past {
+            None => return group.child(kit::card().child(kit::empty(t("טוען…", "Loading…")))),
+            Some(Err(e)) => return group.child(kit::banner(Tone::Bad, t("טעינת ההיסטוריה נכשלה", "Could not load the history"), Some(e.clone()))),
+            Some(Ok(list)) if list.is_empty() => return group.child(kit::card().child(kit::empty(t("אין חיבורי RDP ביומן של Windows.", "No RDP connections in Windows' log.")))),
+            Some(Ok(list)) => list,
+        };
+        let shown = if self.all_past { list.len() } else { list.len().min(FEW) };
+        let rows = list[..shown].iter().map(past_cells).collect();
+        group
+            .child(kit::table(
+                vec![t("משתמש", "User"), t("התחבר מ", "Connected from"), t("התחלה", "Started"), t("משך", "Length"), t("איך הסתיים", "How it ended")],
+                &[1.4, 1.4, 1.1, 1.0, 1.1],
+                rows,
+            ))
+            .when(shown < list.len(), |g| {
+                g.child(row().child(
+                    kit::button("past-all", t(format!("הצג את כל {}", list.len()), format!("Show all {}", list.len())), Variant::Standard)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.all_past = true;
+                            cx.notify();
+                        })),
+                ))
+            })
+            .child(kit::note(t(
+                "מתוך היומן של Windows, ששומר כמות מוגבלת ומוחק את הישנים.",
+                "From Windows' own log, which has limited room and drops the oldest entries.",
+            )))
     }
 
     fn kick(this: WeakEntity<Self>, s: &SessionInfo, logoff: bool, cx: &mut App) {
@@ -178,6 +236,33 @@ impl Sessions {
             pair(id.to_string().into(), ltr(&s.win_station).into()),
             actions.into_any_element(),
         ]
+    }
+}
+
+fn past_cells(c: &Connection) -> Vec<AnyElement> {
+    let user = c.user.rsplit('\\').next().unwrap_or_default().to_string();
+    let ended = match (c.end, c.signed_out) {
+        (None, _) if c.active => kit::status(t("מחובר", "Connected"), Tone::Ok).into_any_element(),
+        (None, _) => wrap(t("לא ידוע", "Unknown")).into_any_element(),
+        (Some(_), true) => wrap(t("יציאה", "Signed out")).into_any_element(),
+        (Some(_), false) => wrap(t("ניתוק", "Disconnected")).into_any_element(),
+    };
+    let until = c.end.or(c.active.then(chrono::Utc::now));
+    vec![
+        wrap(user.into()).into_any_element(),
+        kit::para(ltr(&c.address)).into_any_element(),
+        kit::para(ltr(c.start.with_timezone(&Local).format("%d/%m/%y %H:%M").to_string())).into_any_element(),
+        wrap(until.map_or(SharedString::default(), |u| length((u - c.start).num_minutes()))).into_any_element(),
+        ended,
+    ]
+}
+
+fn length(minutes: i64) -> SharedString {
+    match minutes {
+        ..=0 => t("פחות מדקה", "< 1 min"),
+        1 => t("דקה", "1 min"),
+        m @ 2..60 => t(format!("{m} דקות"), format!("{m} min")),
+        m => t(format!("{}:{:02} שעות", m / 60, m % 60), format!("{}:{:02} h", m / 60, m % 60)),
     }
 }
 
@@ -315,7 +400,8 @@ impl Render for Sessions {
                     .sub(t("תופיע להם על המסך", "Appears on their screen"))
                     .card(row().items_center().gap(px(th::S_8)).child(div().w(px(280.)).child(self.message.clone())).child(send)),
             )
-            .child(kit::group(t("מחוברים עכשיו", "Signed in now")).child(content));
+            .child(kit::group(t("מחוברים עכשיו", "Signed in now")).child(content))
+            .child(self.history(cx));
         let port = self.store.read(cx).status.as_ref().map_or(rdpguard_core::DEFAULT_RDP_PORT, |s| s.rdp.port);
         let header = row()
             .child(kit::button(

@@ -297,6 +297,7 @@ fn handle_inner(req: Request) -> Result<Response> {
         },
         Request::Diagnostics => Response::Diagnostics(diagnostics()),
         Request::Sessions => Response::Sessions(sessions::list()?),
+        Request::History => Response::History(crate::history::list()?),
         Request::Kick { id, logoff } => {
             if logoff {
                 sessions::logoff(id)?;

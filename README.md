@@ -16,7 +16,7 @@ Keeps RDP closed by default, opens it to the addresses you choose for as long as
 
 <br><br>
 
-![Version](https://img.shields.io/badge/Version-1.1.5-555555?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.1.6-555555?style=flat-square)
 ![Language](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-10+_x64-0088CC?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Hebrew_RTL_and_English-6E56CF?style=flat-square)
@@ -108,7 +108,7 @@ Every 30 seconds the RDP rules are compared with what RdpGuard last wrote. If an
 <td width="33%" valign="top">
 
 ### 👥 Sessions
-Lists RDP sessions with user and client address. Disconnect, log off, send a message, or view and control a session through `mstsc`.
+Lists RDP sessions with user and client address. Disconnect, log off, send a message, or view and control a session through `mstsc`. The connection history shows who connected, from where and for how long, from Windows' own log.
 
 </td>
 </tr>
@@ -122,7 +122,7 @@ On/off, port, NLA, security layer and encryption. A change reverts after 3 minut
 <td width="33%" valign="top">
 
 ### 🧱 Hardening and Limits
-Session time limits, device redirection, account lockout policy, the Remote Desktop Users group, and transport options such as UDP and AVC444.
+Session time limits, device redirection, account lockout policy, the Remote Desktop Users group, ready-made `.rdp` files per user, and transport options such as UDP and AVC444.
 
 </td>
 <td width="33%" valign="top">
@@ -231,12 +231,14 @@ Run `rdpguard` with no arguments for the desktop app, where you can do the same.
 | `lockdown` | Disable every RDP rule and cancel all tasks |
 | `whitelist` or `trusted`, then `list`, `add <ip> [name]`, `remove <ip>` | Edit the whitelist or the "always allowed" list |
 | `sessions`, `kick <id>`, `logoff <id>` | List, disconnect or log off sessions |
+| `history [n]` | Recent RDP connections: user, address, start and end |
 | `msg <id or all> <text>` | Show a message in one session or all |
 | `bans`, `ban <ip>`, `unban <ip>` | Manage bans. A manual ban is permanent |
 | `rdp`, `rdp on`, `rdp off`, `rdp port <n>`, `rdp nla on`, `rdp nla off` | Show or change the RDP listener. A new port also moves the firewall rules and drops connections |
 | `rdp security <rdp, negotiate or tls>`, `rdp encryption <low, client, high or fips>` | Transport security |
 | `rdp confirm` | Keep a listener change before it reverts |
 | `rdp restart` | Restart Remote Desktop Services. Connections drop |
+| `rdp file <path.rdp> <address> [user]` | Write a ready-made connection file. It never holds a password |
 | `rdp extras`, `rdp set <field> <value>` | Session limits, redirection, hardening, performance |
 | `lockout [<attempts> <lock-min> <reset-min>]` | Windows account lockout policy |
 | `rdpusers [add <name>]`, `rdpusers remove <name>` | Members of Remote Desktop Users |
@@ -295,6 +297,8 @@ crates/
     rdpconfig.rs         RDP listener settings with confirm-or-revert
     rdpextras.rs         session limits, redirection, hardening, performance
     sessions.rs          Terminal Services sessions
+    history.rs           past connections from the Windows log
+    rdpfile.rs           ready-made .rdp files
     store.rs, model.rs   JSON files and shared types
   rdpguard/src/
     main.rs, cli.rs      role selection, command line

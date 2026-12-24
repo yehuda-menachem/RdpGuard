@@ -82,6 +82,10 @@ Requires Rust stable and the VS 2022 Build Tools (C++). Running needs Administra
 
 ## Changelog
 
+- **1.1.6, connection files and history (2026-12-23)**
+  - Connection files (`rdpguard-core::rdpfile`): the RDP page writes a ready-made `.rdp` for any user, from the list of allowed users or a typed name. UTF-16 like mstsc's own, with the address, the port when it is not 3389 and the user name. Never a password: Windows can only read a stored one under the account and computer that wrote it. The last address used is kept in `RdpFileAddress.txt`. CLI: `rdp file <path> <address> [user]`.
+  - Connection history (`rdpguard-core::history`, request `History`): events 21, 23, 24 and 25 of Windows' LocalSessionManager/Operational log, paired by session into user, address, start, end. Nothing is stored by RdpGuard. The computer's own screen is left out, an end that was never logged stays unknown, 200 newest rows. Shown on the Signed in page. CLI: `history [n]`.
+  - `.gitattributes`: GitHub's language bar counts only the Rust files.
 - **1.1.5, short explanations (2026-12-23)**: settings that had only a technical name now have one line that says what happens (time limits, connection limit, one session per user, everything shared between the computers, minimum encryption, automatic banning, lockout counter, SSH fingerprint). Clearer lines for the start program, AVC444, keep-alive, licensing, security layer, NLA and the local range. Text only, no change in behavior.
 - **1.1.4, more of the same kind (2026-12-23)**: a review of every place that reads settings from Windows and saves them back.
   - RDP page: when an unconfirmed change was undone after 3 minutes, an open page kept showing the undone values, and the next click sent them again (a wrong port, for example). It now reloads when the pending change appears, is confirmed or is undone.

@@ -5,7 +5,7 @@ use crate::model::BruteForceSettings;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
-use windows::core::{w, HSTRING};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS};
 use windows::Win32::System::EventLog::{
     EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection, EvtQueryReverseDirection, EvtRender,
@@ -32,7 +32,7 @@ const NEXT_TIMEOUT_MS: u32 = 5_000;
 // ---------------------------------------------------------------------------------------------
 
 /// Owns an EVT_HANDLE and closes it on drop.
-struct EvtHandle(EVT_HANDLE);
+pub(crate) struct EvtHandle(EVT_HANDLE);
 
 impl Drop for EvtHandle {
     fn drop(&mut self) {
@@ -43,16 +43,16 @@ impl Drop for EvtHandle {
     }
 }
 
-fn query(xpath: &str, direction: u32) -> Result<EvtHandle> {
+pub(crate) fn query(channel: PCWSTR, xpath: &str, direction: u32) -> Result<EvtHandle> {
     let xpath = HSTRING::from(xpath);
     // SAFETY: path and query are valid NUL-terminated wide strings that outlive the call.
-    let h = unsafe { EvtQuery(None, w!("Security"), &xpath, EvtQueryChannelPath.0 | direction) }
-        .context("EvtQuery(Security) failed (reading the Security log requires administrator/SYSTEM)")?;
+    let h = unsafe { EvtQuery(None, channel, &xpath, EvtQueryChannelPath.0 | direction) }
+        .context("EvtQuery failed (reading this event log requires administrator/SYSTEM)")?;
     Ok(EvtHandle(h))
 }
 
 /// Next batch of events; empty when the result set is exhausted.
-fn next_batch(results: &EvtHandle, max: usize) -> Result<Vec<EvtHandle>> {
+pub(crate) fn next_batch(results: &EvtHandle, max: usize) -> Result<Vec<EvtHandle>> {
     let mut raw = vec![0isize; max];
     let mut returned = 0u32;
     // SAFETY: `raw` is a writable buffer of `max` handles; `returned` is a live local.
@@ -66,7 +66,7 @@ fn next_batch(results: &EvtHandle, max: usize) -> Result<Vec<EvtHandle>> {
     }
 }
 
-fn render_xml(event: &EvtHandle) -> Result<String> {
+pub(crate) fn render_xml(event: &EvtHandle) -> Result<String> {
     let mut used = 0u32;
     let mut props = 0u32;
     // SAFETY: size probe — zero-length buffer, out-params are live locals.
@@ -90,7 +90,7 @@ fn render_xml(event: &EvtHandle) -> Result<String> {
 // ---------------------------------------------------------------------------------------------
 
 /// Text of the first `<tag>…</tag>` element (no attributes on the tag).
-fn element_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+pub(crate) fn element_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let start = xml.find(&open)? + open.len();
     let end = xml[start..].find("</")? + start;
@@ -111,7 +111,7 @@ fn attr_value<'a>(s: &'a str, attr: &str) -> Option<&'a str> {
     Some(&rest[..rest.find(quote)?])
 }
 
-fn time_created(xml: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn time_created(xml: &str) -> Option<DateTime<Utc>> {
     let start = xml.find("<TimeCreated")?;
     let tag = &xml[start..start + xml[start..].find('>')?];
     let v = attr_value(tag, "SystemTime")?;
@@ -131,7 +131,7 @@ fn data_value(xml: &str, name: &str) -> Option<String> {
     Some(unescape(body[..end].trim()))
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -156,7 +156,7 @@ fn parse_failed_logon(xml: &str) -> Option<FailedLogon> {
 
 /// Record id of the newest Security-log event (0 if none) — the scan starts from "now".
 pub fn latest_record_id() -> Result<u64> {
-    let results = query("*", EvtQueryReverseDirection.0)?;
+    let results = query(w!("Security"), "*", EvtQueryReverseDirection.0)?;
     let Some(event) = next_batch(&results, 1)?.into_iter().next() else { return Ok(0) };
     let xml = render_xml(&event)?;
     record_id(&xml).context("newest Security event has no EventRecordID")
@@ -166,7 +166,7 @@ pub fn latest_record_id() -> Result<u64> {
 /// the newest record id seen, so events without an address are not read again on every scan.
 pub fn read_failed_logons_since(last: u64) -> Result<(Vec<FailedLogon>, u64)> {
     let xpath = format!("*[System[(EventID=4625) and (EventRecordID>{last})]]");
-    let results = query(&xpath, EvtQueryForwardDirection.0)?;
+    let results = query(w!("Security"), &xpath, EvtQueryForwardDirection.0)?;
     let mut out = Vec::new();
     let mut newest = last;
     loop {
